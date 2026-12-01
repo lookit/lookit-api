@@ -9,7 +9,7 @@ from parameterized import parameterized
 
 from accounting import services
 from accounting.invariants import check_invariants
-from accounting.models import EntryType, GrantType, LedgerEntry, Lot, Unit
+from accounting.models import EntryType, GrantType, LedgerEntry, Lot, StudyScope, Unit
 from accounting.tests import make_deficit, make_lab, make_study
 from accounts.models import User
 
@@ -105,8 +105,99 @@ class GrantTestCase(TestCase):
                 Unit.STUDY_CREDIT,
                 GrantType.COMPLIMENTARY,
                 study=self.study,
+                points_per_credit=200,
             )
         self.assertFalse(Lot.objects.exists())
+
+    def test_points_per_credit_required_for_credits(self):
+        with self.assertRaises(ValidationError):
+            services.grant(self.lab, 1, Unit.STUDY_CREDIT, GrantType.TOP_UP)
+        self.assertFalse(Lot.objects.exists())
+        points = services.grant(self.lab, 1, Unit.POINT, GrantType.TOP_UP)
+        self.assertIsNone(points.points_per_credit)
+
+    def test_points_per_credit_can_be_given(self):
+        lot = services.grant(
+            self.lab, 1, Unit.STUDY_CREDIT, GrantType.TOP_UP, points_per_credit=100
+        )
+        lot.refresh_from_db()
+        self.assertEqual(lot.points_per_credit, 100)
+
+    def test_points_per_credit_rejected_for_points(self):
+        with self.assertRaises(ValidationError):
+            services.grant(
+                self.lab, 10, Unit.POINT, GrantType.TOP_UP, points_per_credit=100
+            )
+        self.assertFalse(Lot.objects.exists())
+
+    def test_study_scope(self):
+        default = services.grant(
+            self.lab, 1, Unit.STUDY_CREDIT, GrantType.TOP_UP, points_per_credit=200
+        )
+        external_only = services.grant(
+            self.lab,
+            1,
+            Unit.STUDY_CREDIT,
+            GrantType.TOP_UP,
+            study_scope=StudyScope.EXTERNAL_ONLY,
+            points_per_credit=200,
+        )
+        self.assertEqual(default.study_scope, StudyScope.ANY)
+        self.assertEqual(external_only.study_scope, StudyScope.EXTERNAL_ONLY)
+
+    def test_unknown_study_scope_rejected(self):
+        with self.assertRaises(ValueError):
+            services.grant(
+                self.lab, 1, Unit.POINT, GrantType.TOP_UP, study_scope="external"
+            )
+
+    def test_external_only_points_on_internal_study_rejected(self):
+        # Invariant 17, refused before the database is reached.
+        with self.assertRaises(ValidationError):
+            services.grant(
+                self.lab,
+                200,
+                Unit.POINT,
+                GrantType.STUDY_ALLOWANCE,
+                study=self.study,
+                study_scope=StudyScope.EXTERNAL_ONLY,
+            )
+        self.assertFalse(Lot.objects.exists())
+
+    def test_internal_only_points_on_external_study_rejected(self):
+        with self.assertRaises(ValidationError):
+            services.grant(
+                self.lab,
+                200,
+                Unit.POINT,
+                GrantType.STUDY_ALLOWANCE,
+                study=make_study(self.lab, external=True),
+                study_scope=StudyScope.INTERNAL_ONLY,
+            )
+        self.assertFalse(Lot.objects.exists())
+
+    def test_internal_only_points_on_internal_study_allowed(self):
+        lot = services.grant(
+            self.lab,
+            200,
+            Unit.POINT,
+            GrantType.STUDY_ALLOWANCE,
+            study=self.study,
+            study_scope=StudyScope.INTERNAL_ONLY,
+        )
+        self.assertEqual(lot.study_scope, StudyScope.INTERNAL_ONLY)
+
+    def test_external_only_points_on_external_study_allowed(self):
+        study = make_study(self.lab, external=True)
+        lot = services.grant(
+            self.lab,
+            100,
+            Unit.POINT,
+            GrantType.STUDY_ALLOWANCE,
+            study=study,
+            study_scope=StudyScope.EXTERNAL_ONLY,
+        )
+        self.assertEqual(lot.study_scope, StudyScope.EXTERNAL_ONLY)
 
     def test_study_from_another_lab_rejected(self):
         with self.assertRaises(ValidationError):
