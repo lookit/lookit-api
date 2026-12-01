@@ -5,7 +5,7 @@ from django.test import RequestFactory, TestCase
 from django.urls import reverse
 
 from accounting import services
-from accounting.models import EntryType, GrantType, LedgerEntry, Lot, Unit
+from accounting.models import EntryType, GrantType, LedgerEntry, Lot, StudyScope, Unit
 from accounting.tests import make_deficit, make_lab, make_study
 from accounts.models import GoogleAuthenticatorTOTP, User
 from accounts.tests.test_accounts import Force2FAClient
@@ -26,7 +26,9 @@ class AccountingAdminTestCase(TestCase):
             "unit": Unit.POINT,
             "study": "",
             "grant_type": GrantType.TOP_UP,
+            "study_scope": StudyScope.ANY,
             "amount_granted": 500,
+            "points_per_credit": "",
             "granted_at_0": "2026-10-01",
             "granted_at_1": "09:00:00",
             "expires_at_0": "2027-10-01",
@@ -68,6 +70,38 @@ class AccountingAdminTestCase(TestCase):
         deficit.refresh_from_db()
         self.assertEqual(deficit.amount_remaining, 0)
         self.assertEqual(services.lab_balance(self.lab, Unit.STUDY_CREDIT), 2)
+
+    def test_add_credit_with_scope_and_points_per_credit(self):
+        response = self.client.post(
+            reverse("admin:accounting_lot_add"),
+            self.add_data(
+                unit=Unit.STUDY_CREDIT,
+                amount_granted=1,
+                study_scope=StudyScope.EXTERNAL_ONLY,
+                points_per_credit=100,
+            ),
+        )
+        self.assertEqual(response.status_code, HTTPStatus.FOUND)
+        lot = Lot.objects.get()
+        self.assertEqual(lot.study_scope, StudyScope.EXTERNAL_ONLY)
+        self.assertEqual(lot.points_per_credit, 100)
+
+    def test_add_credit_without_points_per_credit_shows_error(self):
+        response = self.client.post(
+            reverse("admin:accounting_lot_add"),
+            self.add_data(unit=Unit.STUDY_CREDIT, amount_granted=1),
+        )
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertIn("points_per_credit", response.context["adminform"].form.errors)
+        self.assertFalse(Lot.objects.exists())
+
+    def test_add_points_with_points_per_credit_shows_error(self):
+        response = self.client.post(
+            reverse("admin:accounting_lot_add"), self.add_data(points_per_credit=100)
+        )
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertIn("points_per_credit", response.context["adminform"].form.errors)
+        self.assertFalse(Lot.objects.exists())
 
     def test_add_credit_with_study_shows_error(self):
         response = self.client.post(
