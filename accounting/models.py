@@ -36,6 +36,27 @@ class GrantType(models.TextChoices):
     DEFICIT = "DEFICIT", "Deficit"
 
 
+class StudyScope(models.TextChoices):
+    """Which types of study a lot may be spent on.
+
+    This is separate from the unit (what the lot holds) and the grant type (how the lab
+    came to hold it). Study type is fixed once a study is created, so a lot's scope can
+    only be broken by planting it on the wrong study, which Lot.clean() and check_ledger
+    (invariant 17) catch.
+    """
+
+    ANY = "ANY", "Any study"
+    INTERNAL_ONLY = "INTERNAL_ONLY", "Internal studies only"
+    EXTERNAL_ONLY = "EXTERNAL_ONLY", "External studies only"
+
+    @classmethod
+    def covering(cls, study) -> list[str]:
+        """The scopes whose lots may be spent on ``study``, narrowest first."""
+        if study.study_type.is_external:
+            return [cls.EXTERNAL_ONLY, cls.ANY]
+        return [cls.INTERNAL_ONLY, cls.ANY]
+
+
 class EntryType(models.TextChoices):
     """Reason for the adjustment to point/credit balance in the ledger.
 
@@ -78,6 +99,8 @@ class Lot(models.Model):
         "grant_type",
         "amount_granted",
         "granted_at",
+        "study_scope",
+        "points_per_credit",
     )
 
     uuid = models.UUIDField(default=uuid.uuid4, unique=True)
@@ -109,6 +132,20 @@ class Lot(models.Model):
     consumption_priority = models.IntegerField(
         default=0,
         help_text="Lower priority is spent first. When lots have the same consumption priority value, the lot with the soonest expiry will be spent first.",
+    )
+    study_scope = models.CharField(
+        max_length=16,
+        choices=StudyScope.choices,
+        default=StudyScope.ANY,
+        help_text="Which types of study this lot may be spent on. Cannot be changed after "
+        "creation.",
+    )
+    points_per_credit = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text="Study credits only, and required for them: the points each credit in "
+        "this lot gives a study when it is approved (for example 200 for a single study, "
+        "100 for a single external study). Cannot be changed after creation.",
     )
     created_by = models.ForeignKey(
         "accounts.User", null=True, blank=True, on_delete=models.SET_NULL
@@ -144,6 +181,26 @@ class Lot(models.Model):
             models.CheckConstraint(
                 condition=~Q(unit=Unit.STUDY_CREDIT) | Q(study__isnull=True),
                 name="accounting_lot_credit_has_no_study",
+            ),
+            models.CheckConstraint(
+                condition=Q(study_scope__in=StudyScope.values),
+                name="accounting_lot_study_scope_valid",
+            ),
+            # A credit lot says how many points each credit mints; a point lot never does.
+            # The credit deficit lot has none: it records credits used before they were
+            # paid for and never mints an allowance.
+            models.CheckConstraint(
+                condition=(
+                    Q(unit=Unit.STUDY_CREDIT, points_per_credit__isnull=False)
+                    & ~Q(grant_type=GrantType.DEFICIT)
+                )
+                | Q(
+                    unit=Unit.STUDY_CREDIT,
+                    grant_type=GrantType.DEFICIT,
+                    points_per_credit__isnull=True,
+                )
+                | Q(unit=Unit.POINT, points_per_credit__isnull=True),
+                name="accounting_lot_points_per_credit_for_credits",
             ),
             models.UniqueConstraint(
                 fields=("lab", "unit"),
@@ -185,6 +242,27 @@ class Lot(models.Model):
             )
         if self.grant_type == GrantType.STUDY_ALLOWANCE and self.study_id is None:
             errors["study"] = "A study allowance must belong to a specific study."
+        if (
+            self.study_id is not None
+            and self.study_scope in StudyScope.values
+            and self.study_scope not in StudyScope.covering(self.study)
+        ):
+            errors["study_scope"] = (
+                f"{self.get_study_scope_display()} cannot belong to "
+                f"{'an external' if self.study.study_type.is_external else 'an internal'} study."
+            )
+        if self.unit == Unit.POINT and self.points_per_credit is not None:
+            errors["points_per_credit"] = (
+                "Points per credit only applies to study credits."
+            )
+        if (
+            self.unit == Unit.STUDY_CREDIT
+            and self.grant_type != GrantType.DEFICIT
+            and self.points_per_credit is None
+        ):
+            errors["points_per_credit"] = (
+                "Enter how many points each credit gives a study."
+            )
         if (
             self.study_id is not None
             and self.lab_id is not None
