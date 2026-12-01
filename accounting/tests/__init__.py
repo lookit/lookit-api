@@ -20,15 +20,12 @@ def make_lab(**kwargs):
     return G(Lab, **kwargs)
 
 
-def make_study(lab, **kwargs):
+def make_study(lab, *, external=False, **kwargs):
     creator = G(User, is_active=True, is_researcher=True)
-    return G(
-        Study,
-        lab=lab,
-        creator=creator,
-        study_type=StudyType.get_ember_frame_player(),
-        **kwargs,
+    study_type = (
+        StudyType.get_external() if external else StudyType.get_ember_frame_player()
     )
+    return G(Study, lab=lab, creator=creator, study_type=study_type, **kwargs)
 
 
 def make_deficit(lab, unit, amount, *, study=None):
