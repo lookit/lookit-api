@@ -8,7 +8,7 @@ from django.utils import timezone
 
 from accounting import services
 from accounting.invariants import check_invariants
-from accounting.models import EntryType, GrantType, LedgerEntry, Lot, Unit
+from accounting.models import EntryType, GrantType, LedgerEntry, Lot, StudyScope, Unit
 from accounting.tests import drop_constraint, make_deficit, make_lab, make_study
 
 
@@ -41,7 +41,7 @@ class CheckLedgerTestCase(TestCase):
         """Assert exactly these invariants failed, each on exactly these ids.
 
         ``expected`` maps invariant number to the offending ids: lot ids for the
-        lot-level invariants (1, 2, 3, 8), ledger row ids for the row-level ones.
+        lot-level invariants (1, 2, 3, 8, 17), ledger row ids for the row-level ones.
         """
         actual = defaultdict(list)
         for violation in check_invariants():
@@ -137,6 +137,40 @@ class CheckLedgerTestCase(TestCase):
             grant_type=GrantType.STUDY_ALLOWANCE
         )
         self.assertViolations({8: [self.point_lot.pk]})
+
+    def test_invariant_17_lot_scope_does_not_cover_its_study(self):
+        # Not a database constraint: services.grant() and Lot.clean() refuse it.
+        # Lots whose scope matches their study's type are fine and are not reported.
+        external = make_study(self.lab, external=True)
+        services.grant(
+            self.lab,
+            5,
+            Unit.POINT,
+            GrantType.STUDY_ALLOWANCE,
+            study=external,
+            study_scope=StudyScope.EXTERNAL_ONLY,
+        )
+        services.grant(
+            self.lab,
+            5,
+            Unit.POINT,
+            GrantType.STUDY_ALLOWANCE,
+            study=self.study,
+            study_scope=StudyScope.INTERNAL_ONLY,
+        )
+        on_internal = services.grant(
+            self.lab, 5, Unit.POINT, GrantType.STUDY_ALLOWANCE, study=self.study
+        )
+        on_external = services.grant(
+            self.lab, 5, Unit.POINT, GrantType.STUDY_ALLOWANCE, study=external
+        )
+        Lot.objects.filter(pk=on_internal.pk).update(
+            study_scope=StudyScope.EXTERNAL_ONLY
+        )
+        Lot.objects.filter(pk=on_external.pk).update(
+            study_scope=StudyScope.INTERNAL_ONLY
+        )
+        self.assertViolations({17: [on_internal.pk, on_external.pk]})
 
     def test_reports_every_violation(self):
         Lot.objects.filter(pk=self.point_lot.pk).update(amount_remaining=9)
