@@ -64,7 +64,13 @@ class GrantTestCase(TestCase):
 
     def test_granted_at_defaults_to_now(self):
         before = timezone.now()
-        lot = services.grant(self.lab, 1, Unit.STUDY_CREDIT, GrantType.COMPLIMENTARY)
+        lot = services.grant(
+            self.lab,
+            1,
+            Unit.STUDY_CREDIT,
+            GrantType.COMPLIMENTARY,
+            points_per_credit=200,
+        )
         self.assertGreaterEqual(lot.granted_at, before)
         self.assertLessEqual(lot.granted_at, timezone.now())
 
@@ -142,7 +148,13 @@ class GrantTestCase(TestCase):
             "select_for_update",
             wraps=Lot.objects.select_for_update,
         ) as select_for_update:
-            services.grant(self.lab, 1, Unit.STUDY_CREDIT, GrantType.COMPLIMENTARY)
+            services.grant(
+                self.lab,
+                1,
+                Unit.STUDY_CREDIT,
+                GrantType.COMPLIMENTARY,
+                points_per_credit=200,
+            )
         select_for_update.assert_called_once()
 
 
@@ -158,7 +170,13 @@ class DeficitSettlementTestCase(TestCase):
         return lot.entries.exclude(entry_type=EntryType.GRANT)
 
     def test_grant_with_no_deficit_writes_only_the_grant(self):
-        lot = services.grant(self.lab, 5, Unit.STUDY_CREDIT, GrantType.COMPLIMENTARY)
+        lot = services.grant(
+            self.lab,
+            5,
+            Unit.STUDY_CREDIT,
+            GrantType.COMPLIMENTARY,
+            points_per_credit=200,
+        )
         self.assertEqual(LedgerEntry.objects.count(), 1)
         self.assertEqual(lot.amount_remaining, 5)
 
@@ -166,7 +184,13 @@ class DeficitSettlementTestCase(TestCase):
         deficit = make_deficit(self.lab, Unit.STUDY_CREDIT, 3)
         self.assertEqual(services.lab_balance(self.lab, Unit.STUDY_CREDIT), -3)
 
-        lot = services.grant(self.lab, 5, Unit.STUDY_CREDIT, GrantType.COMPLIMENTARY)
+        lot = services.grant(
+            self.lab,
+            5,
+            Unit.STUDY_CREDIT,
+            GrantType.COMPLIMENTARY,
+            points_per_credit=200,
+        )
 
         lot.refresh_from_db()
         deficit.refresh_from_db()
@@ -199,6 +223,7 @@ class DeficitSettlementTestCase(TestCase):
             GrantType.COMPLIMENTARY,
             notes="Editable note",
             memo="Invoice 42",
+            points_per_credit=200,
         )
         self.assertEqual(lot.notes, "Editable note")
         memos = {
@@ -216,14 +241,24 @@ class DeficitSettlementTestCase(TestCase):
 
     def test_partial_settlement(self):
         deficit = make_deficit(self.lab, Unit.STUDY_CREDIT, 10)
-        lot = services.grant(self.lab, 4, Unit.STUDY_CREDIT, GrantType.COMPLIMENTARY)
+        lot = services.grant(
+            self.lab,
+            4,
+            Unit.STUDY_CREDIT,
+            GrantType.COMPLIMENTARY,
+            points_per_credit=200,
+        )
         deficit.refresh_from_db()
         self.assertEqual(lot.amount_remaining, 0)
         self.assertEqual(deficit.amount_remaining, -6)
 
         # The next grant settles the rest.
         second = services.grant(
-            self.lab, 10, Unit.STUDY_CREDIT, GrantType.COMPLIMENTARY
+            self.lab,
+            10,
+            Unit.STUDY_CREDIT,
+            GrantType.COMPLIMENTARY,
+            points_per_credit=200,
         )
         deficit.refresh_from_db()
         self.assertEqual(second.amount_remaining, 4)
@@ -269,7 +304,13 @@ class DeficitSettlementTestCase(TestCase):
         point_deficit.refresh_from_db()
         self.assertEqual(point_deficit.amount_remaining, 0)
 
-        services.grant(self.lab, 3, Unit.STUDY_CREDIT, GrantType.COMPLIMENTARY)
+        services.grant(
+            self.lab,
+            3,
+            Unit.STUDY_CREDIT,
+            GrantType.COMPLIMENTARY,
+            points_per_credit=200,
+        )
         credit_deficit.refresh_from_db()
         self.assertEqual(credit_deficit.amount_remaining, 0)
         self.assertEqual(services.lab_balance(self.lab, Unit.POINT), 495)
@@ -277,7 +318,13 @@ class DeficitSettlementTestCase(TestCase):
 
     def test_does_not_settle_another_labs_deficit(self):
         deficit = make_deficit(make_lab(), Unit.STUDY_CREDIT, 2)
-        services.grant(self.lab, 5, Unit.STUDY_CREDIT, GrantType.COMPLIMENTARY)
+        services.grant(
+            self.lab,
+            5,
+            Unit.STUDY_CREDIT,
+            GrantType.COMPLIMENTARY,
+            points_per_credit=200,
+        )
         deficit.refresh_from_db()
         self.assertEqual(deficit.amount_remaining, -2)
 
@@ -290,6 +337,7 @@ class DeficitSettlementTestCase(TestCase):
             Unit.STUDY_CREDIT,
             GrantType.COMPLIMENTARY,
             granted_at=timezone.now() + timedelta(days=1),
+            points_per_credit=200,
         )
         deficit.refresh_from_db()
         self.assertEqual(lot.amount_remaining, 5)
@@ -305,6 +353,7 @@ class DeficitSettlementTestCase(TestCase):
             GrantType.COMPLIMENTARY,
             granted_at=now - timedelta(days=30),
             expires_at=now - timedelta(days=1),
+            points_per_credit=200,
         )
         deficit.refresh_from_db()
         self.assertEqual(deficit.amount_remaining, -2)
@@ -317,7 +366,13 @@ class BalanceTestCase(TestCase):
 
     def test_units_are_never_mixed(self):
         # A lab holding 3 credits and 400 points reports 3 and 400 (not 403).
-        services.grant(self.lab, 3, Unit.STUDY_CREDIT, GrantType.COMPLIMENTARY)
+        services.grant(
+            self.lab,
+            3,
+            Unit.STUDY_CREDIT,
+            GrantType.COMPLIMENTARY,
+            points_per_credit=200,
+        )
         services.grant(self.lab, 200, Unit.POINT, GrantType.TOP_UP)
         services.grant(
             self.lab, 200, Unit.POINT, GrantType.STUDY_ALLOWANCE, study=self.study
@@ -394,6 +449,7 @@ class BalanceTestCase(TestCase):
             Unit.STUDY_CREDIT,
             GrantType.COMPLIMENTARY,
             granted_at=now - timedelta(days=3),
+            points_per_credit=200,
         )
         # The settlement happened now; three days ago the lot still held all five.
         (current,) = services.lot_balances(self.lab, Unit.STUDY_CREDIT).filter(
@@ -447,7 +503,9 @@ class RealisticSequenceTestCase(TestCase):
 
         make_deficit(lab, Unit.STUDY_CREDIT, 1)
         make_deficit(lab, Unit.POINT, 12, study=study)
-        services.grant(lab, 3, Unit.STUDY_CREDIT, GrantType.MEMBERSHIP)
+        services.grant(
+            lab, 3, Unit.STUDY_CREDIT, GrantType.MEMBERSHIP, points_per_credit=200
+        )
         services.grant(
             lab, 500, Unit.POINT, GrantType.TOP_UP, expires_at=now + timedelta(days=365)
         )
@@ -459,7 +517,13 @@ class RealisticSequenceTestCase(TestCase):
             GrantType.PROMOTIONAL,
             granted_at=now + timedelta(days=7),
         )
-        services.grant(other_lab, 2, Unit.STUDY_CREDIT, GrantType.COMPLIMENTARY)
+        services.grant(
+            other_lab,
+            2,
+            Unit.STUDY_CREDIT,
+            GrantType.COMPLIMENTARY,
+            points_per_credit=200,
+        )
 
         self.assertEqual(check_invariants(), [])
         self.assertEqual(services.lab_balance(lab, Unit.STUDY_CREDIT), 2)

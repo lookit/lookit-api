@@ -24,7 +24,11 @@ class CheckLedgerTestCase(TestCase):
         self.study = make_study(self.lab)
         self.point_lot = services.grant(self.lab, 10, Unit.POINT, GrantType.TOP_UP)
         self.credit_lot = services.grant(
-            self.lab, 2, Unit.STUDY_CREDIT, GrantType.COMPLIMENTARY
+            self.lab,
+            2,
+            Unit.STUDY_CREDIT,
+            GrantType.COMPLIMENTARY,
+            points_per_credit=200,
         )
         make_deficit(self.lab, Unit.POINT, 3, study=self.study)
 

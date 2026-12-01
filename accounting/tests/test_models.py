@@ -135,7 +135,11 @@ class LedgerEntryConstraintTestCase(TestCase):
             self.lab, 10, Unit.POINT, GrantType.COMPLIMENTARY
         )
         self.credit_lot = services.grant(
-            self.lab, 3, Unit.STUDY_CREDIT, GrantType.COMPLIMENTARY
+            self.lab,
+            3,
+            Unit.STUDY_CREDIT,
+            GrantType.COMPLIMENTARY,
+            points_per_credit=200,
         )
 
     def row(self, lot, **kwargs):

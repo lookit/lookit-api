@@ -59,6 +59,7 @@ class AccountingAdminTestCase(TestCase):
                 unit=Unit.STUDY_CREDIT,
                 grant_type=GrantType.COMPLIMENTARY,
                 amount_granted=3,
+                points_per_credit=200,
                 granted_at_0="2026-01-01",
                 expires_at_0="",
                 expires_at_1="",
@@ -122,7 +123,13 @@ class AccountingAdminTestCase(TestCase):
         services.grant(
             self.lab, 10, Unit.POINT, GrantType.STUDY_ALLOWANCE, study=self.study
         )
-        services.grant(self.lab, 1, Unit.STUDY_CREDIT, GrantType.COMPLIMENTARY)
+        services.grant(
+            self.lab,
+            1,
+            Unit.STUDY_CREDIT,
+            GrantType.COMPLIMENTARY,
+            points_per_credit=200,
+        )
         for name in ("accounting_lot", "accounting_ledgerentry"):
             with self.subTest(name=name):
                 url = reverse(f"admin:{name}_changelist")
