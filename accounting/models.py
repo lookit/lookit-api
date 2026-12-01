@@ -229,13 +229,27 @@ class Lot(models.Model):
         )
 
     def clean(self):
-        errors = {}
+        errors = {
+            **self._amount_errors(),
+            **self._study_errors(),
+            **self._points_per_credit_errors(),
+            **self._date_errors(),
+        }
+        if errors:
+            raise ValidationError(errors)
+
+    def _amount_errors(self):
         if (
             self.grant_type != GrantType.DEFICIT
             and self.amount_granted is not None
             and self.amount_granted <= 0
         ):
-            errors["amount_granted"] = "A grant must be for at least one unit."
+            return {"amount_granted": "A grant must be for at least one unit."}
+        return {}
+
+    def _study_errors(self):
+        # Later checks on the same field replace earlier ones, so the last is shown.
+        errors = {}
         if self.unit == Unit.STUDY_CREDIT and self.study_id is not None:
             errors["study"] = (
                 "Study credits are held by the lab and cannot belong to a specific study."
@@ -251,32 +265,37 @@ class Lot(models.Model):
                 f"{self.get_study_scope_display()} cannot belong to "
                 f"{'an external' if self.study.study_type.is_external else 'an internal'} study."
             )
-        if self.unit == Unit.POINT and self.points_per_credit is not None:
-            errors["points_per_credit"] = (
-                "Points per credit only applies to study credits."
-            )
-        if (
-            self.unit == Unit.STUDY_CREDIT
-            and self.grant_type != GrantType.DEFICIT
-            and self.points_per_credit is None
-        ):
-            errors["points_per_credit"] = (
-                "Enter how many points each credit gives a study."
-            )
         if (
             self.study_id is not None
             and self.lab_id is not None
             and self.study.lab_id != self.lab_id
         ):
             errors["study"] = "The specified study belongs to a different lab."
+        return errors
+
+    def _points_per_credit_errors(self):
+        if self.unit == Unit.POINT and self.points_per_credit is not None:
+            return {
+                "points_per_credit": "Points per credit only applies to study credits."
+            }
+        if (
+            self.unit == Unit.STUDY_CREDIT
+            and self.grant_type != GrantType.DEFICIT
+            and self.points_per_credit is None
+        ):
+            return {
+                "points_per_credit": "Enter how many points each credit gives a study."
+            }
+        return {}
+
+    def _date_errors(self):
         if (
             self.expires_at is not None
             and self.granted_at is not None
             and self.expires_at <= self.granted_at
         ):
-            errors["expires_at"] = "Expiry must be after the grant date."
-        if errors:
-            raise ValidationError(errors)
+            return {"expires_at": "Expiry must be after the grant date."}
+        return {}
 
     def save(self, *args, **kwargs):
         if not self._state.adding and self.pk is not None:
