@@ -13,13 +13,14 @@ class LotAdmin(admin.ModelAdmin):
         "unit",
         "study",
         "grant_type",
+        "study_scope",
         "amount_granted",
         "amount_remaining",
         "granted_at",
         "expires_at",
         "expired_at",
     )
-    list_filter = ("unit", "grant_type", "study", "lab")
+    list_filter = ("unit", "grant_type", "study_scope", "study", "lab")
     search_fields = ("uuid", "lab__name", "study__name", "notes")
     raw_id_fields = ("lab", "study")
     date_hierarchy = "granted_at"
@@ -32,7 +33,9 @@ class LotAdmin(admin.ModelAdmin):
         "unit",
         "study",
         "grant_type",
+        "study_scope",
         "amount_granted",
+        "points_per_credit",
         "granted_at",
         "expires_at",
         "consumption_priority",
@@ -87,6 +90,8 @@ class LotAdmin(admin.ModelAdmin):
             study=obj.study,
             granted_at=obj.granted_at,
             expires_at=obj.expires_at,
+            study_scope=obj.study_scope,
+            points_per_credit=obj.points_per_credit,
             actor=request.user,
             notes=obj.notes,
         )
