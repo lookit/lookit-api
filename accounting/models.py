@@ -30,7 +30,6 @@ class GrantType(models.TextChoices):
     TOP_UP = "TOP_UP", "Top-up"
     REFERRAL_BONUS = "REFERRAL_BONUS", "Referral bonus"
     PROMOTIONAL = "PROMOTIONAL", "Promotional"
-    DISCOUNTED = "DISCOUNTED", "Discounted"
     COMPLIMENTARY = "COMPLIMENTARY", "Complimentary"
     ADJUSTMENT = "ADJUSTMENT", "Adjustment"
     STUDY_ALLOWANCE = "STUDY_ALLOWANCE", "Study allowance"

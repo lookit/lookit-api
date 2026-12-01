@@ -44,7 +44,6 @@ class Migration(migrations.Migration):
                             ("TOP_UP", "Top-up"),
                             ("REFERRAL_BONUS", "Referral bonus"),
                             ("PROMOTIONAL", "Promotional"),
-                            ("DISCOUNTED", "Discounted"),
                             ("COMPLIMENTARY", "Complimentary"),
                             ("ADJUSTMENT", "Adjustment"),
                             ("STUDY_ALLOWANCE", "Study allowance"),
