@@ -123,10 +123,15 @@ def get_child_participation_eligibility(child, study) -> bool:
     must_have = True
     must_not = True
 
+    # Imported here: studies.models imports accounts.models, which imports this module.
+    from studies.models import StudyType
+
     # For both must have and must not have participated, a response counts as participation if it's from an
     # external study (StudyType id 2), or from an internal study (EFP or jsPsych) where the consent frame was completed.
     # This matches the "already participated" check in studies.tasks.MESSAGE_TARGET_QUERY.
-    participated = Q(study__study_type_id=2) | Q(completed_consent_frame=True)
+    participated = Q(study__study_type_id=StudyType.EXTERNAL_ID) | Q(
+        completed_consent_frame=True
+    )
 
     if study.must_have_participated.exists():
         must_have_count = (
