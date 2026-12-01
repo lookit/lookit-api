@@ -12,10 +12,12 @@ SINGLE_STUDY_POINTS_PER_CREDIT = 200
 
 
 def backfill_points_per_credit(apps, schema_editor):
-    Lot = apps.get_model("accounting", "Lot")
-    Lot.objects.filter(unit="STUDY_CREDIT", points_per_credit__isnull=True).exclude(
-        grant_type="DEFICIT"
-    ).update(points_per_credit=SINGLE_STUDY_POINTS_PER_CREDIT)
+    lot_model = apps.get_model("accounting", "Lot")
+    lot_model.objects.filter(
+        unit="STUDY_CREDIT", points_per_credit__isnull=True
+    ).exclude(grant_type="DEFICIT").update(
+        points_per_credit=SINGLE_STUDY_POINTS_PER_CREDIT
+    )
 
 
 class Migration(migrations.Migration):
