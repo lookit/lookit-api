@@ -70,7 +70,13 @@ class LabViewsTestCase(TestCase):
         accounting.grant(
             self.lab, 200, Unit.POINT, GrantType.STUDY_ALLOWANCE, study=self.study
         )
-        accounting.grant(self.lab, 2, Unit.STUDY_CREDIT, GrantType.COMPLIMENTARY)
+        accounting.grant(
+            self.lab,
+            2,
+            Unit.STUDY_CREDIT,
+            GrantType.COMPLIMENTARY,
+            points_per_credit=200,
+        )
         # Another lab's points never appear on this lab's page.
         accounting.grant(self.lab2, 50, Unit.POINT, GrantType.TOP_UP)
 
