@@ -14,6 +14,7 @@ from accounting.models import (
     LedgerEntry,
     LedgerImmutableError,
     Lot,
+    StudyScope,
     Unit,
 )
 from accounting.tests import make_lab, make_study
@@ -39,6 +40,11 @@ class LotConstraintTestCase(TestCase):
             "granted_at": self.now,
         }
         fields.update(kwargs)
+        if (
+            fields["unit"] == Unit.STUDY_CREDIT
+            and fields["grant_type"] != GrantType.DEFICIT
+        ):
+            fields.setdefault("points_per_credit", 200)
         with transaction.atomic():
             return Lot.objects.create(**fields)
 
@@ -51,6 +57,32 @@ class LotConstraintTestCase(TestCase):
         # Invariant 8
         with self.assertRaises(IntegrityError):
             self.make_lot(unit=Unit.STUDY_CREDIT, study=self.study)
+
+    def test_credit_lot_requires_points_per_credit(self):
+        with self.assertRaises(IntegrityError):
+            self.make_lot(unit=Unit.STUDY_CREDIT, points_per_credit=None)
+
+    def test_credit_deficit_has_no_points_per_credit(self):
+        deficit = {
+            "unit": Unit.STUDY_CREDIT,
+            "grant_type": GrantType.DEFICIT,
+            "amount_granted": 0,
+            "amount_remaining": 0,
+        }
+        with self.assertRaises(IntegrityError):
+            self.make_lot(points_per_credit=200, **deficit)
+        self.make_lot(**deficit)
+
+    def test_point_lot_cannot_have_points_per_credit(self):
+        with self.assertRaises(IntegrityError):
+            self.make_lot(points_per_credit=200)
+
+    def test_unknown_study_scope_rejected(self):
+        with self.assertRaises(IntegrityError):
+            self.make_lot(study_scope="external")
+
+    def test_study_scope_defaults_to_any(self):
+        self.assertEqual(self.make_lot().study_scope, StudyScope.ANY)
 
     def test_unknown_unit_rejected(self):
         with self.assertRaises(IntegrityError):
@@ -106,6 +138,8 @@ class LotConstraintTestCase(TestCase):
             ("study", self.study),
             ("lab", make_lab()),
             ("granted_at", self.now - timedelta(days=1)),
+            ("study_scope", StudyScope.EXTERNAL_ONLY),
+            ("points_per_credit", 100),
         ]:
             lot.refresh_from_db()
             setattr(lot, field, value)
