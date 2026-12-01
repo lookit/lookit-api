@@ -127,7 +127,7 @@ def get_child_participation_eligibility(child, study) -> bool:
     from studies.models import StudyType
 
     # For both must have and must not have participated, a response counts as participation if it's from an
-    # external study (StudyType id 2), or from an internal study (EFP or jsPsych) where the consent frame was completed.
+    # external study, or from an internal study (EFP or jsPsych) where the consent frame was completed.
     # This matches the "already participated" check in studies.tasks.MESSAGE_TARGET_QUERY.
     participated = Q(study__study_type_id=StudyType.EXTERNAL_ID) | Q(
         completed_consent_frame=True
