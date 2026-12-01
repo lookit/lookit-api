@@ -66,6 +66,7 @@ class SeedLedgerTestCase(TestCase):
             Unit.STUDY_CREDIT,
             GrantType.COMPLIMENTARY,
             granted_at=now + timedelta(days=1),
+            points_per_credit=200,
         )
         run("seed_ledger", lab=self.lab.pk)
         future.refresh_from_db()

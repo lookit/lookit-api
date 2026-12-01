@@ -35,7 +35,13 @@ class ConcurrentDeficitSettlementTestCase(TransactionTestCase):
         def worker():
             try:
                 barrier.wait()
-                services.grant(lab, 10, Unit.STUDY_CREDIT, GrantType.COMPLIMENTARY)
+                services.grant(
+                    lab,
+                    10,
+                    Unit.STUDY_CREDIT,
+                    GrantType.COMPLIMENTARY,
+                    points_per_credit=200,
+                )
             except Exception as e:  # noqa: BLE001 - surfaced by the assertion below
                 errors.append(e)
             finally:

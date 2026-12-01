@@ -66,11 +66,25 @@ class Command(BaseCommand):
                 expires_at=now + timedelta(days=395),
                 **seed,
             )
-            services.grant(lab, 2, Unit.STUDY_CREDIT, GrantType.COMPLIMENTARY, **seed)
+            services.grant(
+                lab,
+                2,
+                Unit.STUDY_CREDIT,
+                GrantType.COMPLIMENTARY,
+                **seed,
+                points_per_credit=200,
+            )
             # Spend 3 credits with only 2 on hand, leaving a deficit of 1. Then grant 5.
             # The grant automatically settles the deficit of 1 from the new lot.
             self._spend(lab, Unit.STUDY_CREDIT, 3)
-            services.grant(lab, 5, Unit.STUDY_CREDIT, GrantType.COMPLIMENTARY, **seed)
+            services.grant(
+                lab,
+                5,
+                Unit.STUDY_CREDIT,
+                GrantType.COMPLIMENTARY,
+                **seed,
+                points_per_credit=200,
+            )
 
         self.stdout.write(
             self.style.SUCCESS(
