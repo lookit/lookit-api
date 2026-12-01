@@ -8,7 +8,8 @@ from dataclasses import dataclass, field
 from django.db.models import F, OuterRef, Q, Subquery, Sum, Value
 from django.db.models.functions import Coalesce
 
-from accounting.models import EntryType, GrantType, LedgerEntry, Lot, Unit
+from accounting.models import EntryType, GrantType, LedgerEntry, Lot, StudyScope, Unit
+from studies.models import StudyType
 
 # How many offending rows to list per invariant; the count is always exact.
 SAMPLE_SIZE = 20
@@ -108,6 +109,22 @@ def check_invariants() -> list[Violation]:
             "study-allowance lot(s) not assigned to a study",
             Lot.objects.filter(
                 grant_type=GrantType.STUDY_ALLOWANCE, study__isnull=True
+            ),
+            "id",
+        ),
+        (
+            17,
+            "lot(s) whose study scope does not cover their study's type",
+            Lot.objects.filter(
+                Q(
+                    study_scope=StudyScope.EXTERNAL_ONLY,
+                    study__isnull=False,
+                )
+                & ~Q(study__study_type_id=StudyType.EXTERNAL_ID)
+                | Q(
+                    study_scope=StudyScope.INTERNAL_ONLY,
+                    study__study_type_id=StudyType.EXTERNAL_ID,
+                )
             ),
             "id",
         ),
