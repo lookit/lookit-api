@@ -12,7 +12,7 @@ from django.db.models import F, Q, QuerySet, Sum, Value
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
-from accounting.models import EntryType, GrantType, LedgerEntry, Lot, Unit
+from accounting.models import EntryType, GrantType, LedgerEntry, Lot, StudyScope, Unit
 
 
 def _require_unit(unit) -> str:
@@ -75,6 +75,8 @@ def grant(
     study=None,
     granted_at=None,
     expires_at=None,
+    study_scope: str = StudyScope.ANY,
+    points_per_credit: int | None = None,
     actor=None,
     notes: str = "",
     memo: str = "",
@@ -87,6 +89,11 @@ def grant(
     Unassigned points never settle a study's deficit, since moving points onto a study is an explicit act.
     Settlement happens only if the new lot is spendable now.
 
+    ``study_scope`` limits which types of study the lot may be spent on.
+    ``points_per_credit`` is required for study credits and refused for points: it is the
+    number of points each credit gives a study (200 for a single study, 100 for a single
+    external study). There is no default, so a credit is never granted at the wrong value.
+
     ``notes`` goes on the lot and can be edited later.
     ``memo`` goes on every ledger row this call writes and is permanent. A settlement row
     prefixes it with what it settled.
@@ -98,6 +105,8 @@ def grant(
         raise ValueError("Deficit lots are created by allocation, not granted.")
     if not isinstance(amount, int) or isinstance(amount, bool) or amount <= 0:
         raise ValueError("A grant amount must be a positive integer.")
+    if study_scope not in StudyScope.values:
+        raise ValueError(f"Unknown study scope {study_scope!r}.")
 
     now = timezone.now()
     granted_at = granted_at or now
@@ -110,11 +119,15 @@ def grant(
         amount_remaining=0,
         granted_at=granted_at,
         expires_at=expires_at,
+        study_scope=study_scope,
+        points_per_credit=points_per_credit,
         created_by=actor,
         notes=notes,
     )
     # Raises ValidationError for a credit with a study, a study from
-    # another lab, a study allowance with no study, or an expiry before the grant date.
+    # another lab, a study allowance with no study, an expiry before the grant date,
+    # external-only points on an internal study, a credit without points_per_credit, or
+    # points_per_credit on a point lot.
     lot.clean()
 
     with transaction.atomic():
