@@ -89,6 +89,8 @@ The totals include grants dated in the future.
 - **Add points or credits** at *Accounting → Lots → Add* (`/__CTRL__/accounting/lot/add/`).
   - Choose the lab, the unit (points or study credits), the grant type, and the amount.
   - For a *study allowance* (points for a specific study), choose the study.
+  - *Study scope* says which studies the lot may be spent on: *Any study* (the default), *Internal studies only* or *External studies only*. A single-study credit is internal-only and a single external study credit is external-only. Points can't be put on a study their scope doesn't cover.
+  - For study credits, *Points per credit* is how many points each credit gives a study when the study is approved. It is required for study credits (200 for a single study, 100 for a single external study) and must be empty for points.
   - Saving creates the lot and adds its opening ledger entry. (If the lab has a deficit in the same unit and scope, saving will also pay it off, which means the available points/credits will be less than the value added.)
 - **Edit a lot.** After a lot is created, only the expiry date, consumption priority, and notes can be changed. Everything else is fixed once the lot exists, and lots cannot be deleted.
 - **Correct a mistake.** Nothing is edited in place. Instead, each correction is a new record with the associated reason.
