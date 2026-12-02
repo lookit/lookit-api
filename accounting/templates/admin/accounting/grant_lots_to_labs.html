@@ -1,10 +1,18 @@
 {% extends "admin/base_site.html" %}
-{% load i18n admin_urls %}
+{% load i18n admin_urls static %}
 {% block extrahead %}
     {{ block.super }}
     <script src="{% url 'admin:jsi18n' %}"></script>
     {{ media }}
 {% endblock extrahead %}
+{# forms.css gives the two-column layout, the date and time icons, and the button sizes. #}
+{% block extrastyle %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static "admin/css/forms.css" %}">
+{% endblock extrastyle %}
+{% block coltype %}
+    colM
+{% endblock coltype %}
 {% block bodyclass %}
     {{ block.super }} app-{{ opts.app_label }} model-{{ opts.model_name }} change-form
 {% endblock bodyclass %}
@@ -17,53 +25,57 @@
     </div>
 {% endblock breadcrumbs %}
 {% block content %}
-    <form method="post">
-        {% csrf_token %}
-        {% for lab in labs %}<input type="hidden" name="{{ action_checkbox_name }}" value="{{ lab.pk }}">{% endfor %}
-        <input type="hidden" name="action" value="{{ action_name }}">
-        {% if confirming %}
-            <input type="hidden" name="_grant_step" value="confirm">
-            {% for field in form %}{{ field.as_hidden }}{% endfor %}
-            <p>
-                <strong>Grant this to each of the {{ labs|length }} lab(s) below?</strong>
-                Each lab gets its own lot. Ledger entries cannot be deleted, so a mistake has to be corrected with an adjustment.
-            </p>
-            <table>
-                {% for label, value in summary %}
-                    <tr>
-                        <th scope="row">{{ label }}</th>
-                        <td>{{ value }}</td>
-                    </tr>
-                {% endfor %}
-            </table>
-        {% else %}
-            <input type="hidden" name="_grant_step" value="review">
-            {{ form.non_field_errors }}
-            <fieldset class="module aligned">
-                {% for field in form %}
-                    <div class="form-row{% if field.errors %} errors{% endif %}">
-                        {{ field.errors }}
-                        <div class="flex-container">
-                            {{ field.label_tag }}
-                            {{ field }}
-                        </div>
-                        {% if field.help_text %}<div class="help">{{ field.help_text|safe }}</div>{% endif %}
-                    </div>
-                {% endfor %}
-            </fieldset>
-        {% endif %}
-        <h2>Labs ({{ labs|length }})</h2>
-        <ul>
-            {% for lab in labs %}<li>{{ lab.name }}</li>{% endfor %}
-        </ul>
-        <div class="submit-row">
+    <div id="content-main">
+        <form method="post">
+            {% csrf_token %}
+            {% for lab in labs %}<input type="hidden" name="{{ action_checkbox_name }}" value="{{ lab.pk }}">{% endfor %}
+            <input type="hidden" name="action" value="{{ action_name }}">
             {% if confirming %}
-                <input type="submit" class="default" value="Yes, grant to {{ labs|length }} lab(s)">
-                <input type="submit" name="_grant_step" value="edit" formnovalidate>
+                <input type="hidden" name="_grant_step" value="confirm">
+                {% for field in form %}{{ field.as_hidden }}{% endfor %}
+                <p>
+                    <strong>Grant this to each of the {{ labs|length }} lab(s) below?</strong>
+                    Each lab gets its own lot. Ledger entries cannot be deleted, so a mistake has to be corrected with an adjustment.
+                </p>
+                <fieldset class="module aligned">
+                    {% for label, value in summary %}
+                        <div class="form-row">
+                            <div>
+                                <div class="flex-container">
+                                    <label>{{ label }}:</label>
+                                    <div class="readonly">{{ value }}</div>
+                                </div>
+                            </div>
+                        </div>
+                    {% endfor %}
+                </fieldset>
             {% else %}
-                <input type="submit" class="default" value="Review grant">
+                <input type="hidden" name="_grant_step" value="review">
+                {% if form.errors %}
+                    <p class="errornote">
+                        {% blocktranslate count counter=form.errors.items|length %}Please correct the error below.{% plural %}Please correct the errors below.{% endblocktranslate %}
+                    </p>
+                    {{ form.non_field_errors }}
+                {% endif %}
+                {% for fieldset in adminform %}
+                    {% include "admin/includes/fieldset.html" with heading_level=2 prefix="fieldset" id_prefix=0 id_suffix=forloop.counter0 %}
+                {% endfor %}
             {% endif %}
-            <a href="{% url 'admin:studies_lab_changelist' %}" class="button cancel-link">{% translate "Cancel" %}</a>
-        </div>
-    </form>
+            <fieldset class="module">
+                <h2>Labs ({{ labs|length }})</h2>
+                <ul>
+                    {% for lab in labs %}<li>{{ lab.name }}</li>{% endfor %}
+                </ul>
+            </fieldset>
+            <div class="submit-row">
+                {% if confirming %}
+                    <input type="submit" class="default" value="Yes, grant to {{ labs|length }} lab(s)">
+                    <input type="submit" name="_grant_step" value="Edit">
+                {% else %}
+                    <input type="submit" class="default" value="Review grant">
+                {% endif %}
+                <a href="{% url 'admin:studies_lab_changelist' %}" class="closelink">{% translate "Cancel" %}</a>
+            </div>
+        </form>
+    </div>
 {% endblock content %}

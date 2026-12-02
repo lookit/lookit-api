@@ -264,6 +264,12 @@ class GrantLotsToLabsActionTestCase(TestCase):
         self.assertNotIn(GrantType.STUDY_ALLOWANCE, choices)
         self.assertNotIn(GrantType.DEFICIT, choices)
         self.assertIn(GrantType.TOP_UP, choices)
+        # Styled like the Add lot form: admin form CSS, date widgets, aligned fieldset.
+        self.assertContains(response, "admin/css/forms.css")
+        self.assertContains(response, "admin/js/admin/DateTimeShortcuts.js")
+        self.assertContains(response, 'class="module aligned')
+        self.assertContains(response, "field-amount_granted")
+        self.assertContains(response, 'class="closelink"')
 
     def test_review_saves_nothing(self):
         response = self.post("review")

@@ -156,6 +156,7 @@ class GrantLotsToLabsMixin:
         # Steps: no step shows the empty form, "review" checks it and shows a summary,
         # "confirm" grants, and "edit" goes back from the summary to the filled form.
         step = request.POST.get("_grant_step")
+        step = step.lower() if step else None
         if step is None:
             form = form_class(initial={"granted_at": timezone.now()})
         else:
@@ -173,6 +174,13 @@ class GrantLotsToLabsMixin:
             "opts": self.model._meta,
             "labs": labs,
             "form": form,
+            # Rendered with the admin's own fieldset template, like the Add lot form.
+            "adminform": admin.helpers.AdminForm(
+                form,
+                [(None, {"fields": self.batch_grant_fields})],
+                prepopulated_fields={},
+                model_admin=self,
+            ),
             "summary": self._summary(form.instance) if confirming else None,
             "confirming": confirming,
             "media": self.media + form.media,
