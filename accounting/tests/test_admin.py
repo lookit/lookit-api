@@ -1,6 +1,8 @@
 from http import HTTPStatus
+from unittest import mock
 
 from django.contrib.admin.sites import site
+from django.contrib.auth.models import Permission
 from django.test import RequestFactory, TestCase
 from django.urls import reverse
 
@@ -9,6 +11,7 @@ from accounting.models import EntryType, GrantType, LedgerEntry, Lot, StudyScope
 from accounting.tests import make_deficit, make_lab, make_study
 from accounts.models import GoogleAuthenticatorTOTP, User
 from accounts.tests.test_accounts import Force2FAClient
+from studies.models import Lab
 
 
 class AccountingAdminTestCase(TestCase):
@@ -212,3 +215,140 @@ class AccountingAdminTestCase(TestCase):
         self.assertTrue(model_admin.has_add_permission(request))
         self.assertTrue(model_admin.has_change_permission(request, lot))
         self.assertFalse(model_admin.has_delete_permission(request, lot))
+
+
+class GrantLotsToLabsActionTestCase(TestCase):
+    """The Lab admin action that grants the same lot to every selected lab."""
+
+    def setUp(self):
+        self.client = Force2FAClient()
+        self.admin_user = User.objects.create_superuser("batch-admin", "pw")
+        GoogleAuthenticatorTOTP.objects.create(user=self.admin_user, activated=True)
+        self.client.force_login(self.admin_user)
+        self.labs = [make_lab(name=f"Lab {i}") for i in range(3)]
+        self.url = reverse("admin:studies_lab_changelist")
+
+    def post(self, step=None, labs=None, **overrides):
+        data = {
+            "action": "grant_lots",
+            "_selected_action": [lab.pk for lab in labs or self.labs],
+        }
+        if step is not None:
+            data.update(
+                {
+                    "_grant_step": step,
+                    "unit": Unit.POINT,
+                    "grant_type": GrantType.TOP_UP,
+                    "study_scope": StudyScope.ANY,
+                    "amount_granted": 500,
+                    "points_per_credit": "",
+                    "granted_at_0": "2026-10-01",
+                    "granted_at_1": "09:00:00",
+                    "expires_at_0": "2027-10-01",
+                    "expires_at_1": "09:00:00",
+                    "consumption_priority": 3,
+                    "notes": "Pilot programme",
+                }
+            )
+            data.update(overrides)
+        return self.client.post(self.url, data)
+
+    def test_action_shows_form_without_lab_or_study(self):
+        response = self.post()
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        form = response.context["form"]
+        self.assertNotIn("lab", form.fields)
+        self.assertNotIn("study", form.fields)
+        self.assertEqual(response.context["labs"], self.labs)
+        choices = dict(form.fields["grant_type"].choices)
+        self.assertNotIn(GrantType.STUDY_ALLOWANCE, choices)
+        self.assertNotIn(GrantType.DEFICIT, choices)
+        self.assertIn(GrantType.TOP_UP, choices)
+
+    def test_review_saves_nothing(self):
+        response = self.post("review")
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertTrue(response.context["confirming"])
+        self.assertFalse(Lot.objects.exists())
+
+    def test_edit_returns_to_form(self):
+        response = self.post("edit")
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertFalse(response.context["confirming"])
+        self.assertEqual(response.context["form"]["notes"].value(), "Pilot programme")
+        self.assertFalse(Lot.objects.exists())
+
+    def test_confirm_grants_one_lot_per_lab(self):
+        response = self.post("confirm")
+        self.assertEqual(response.status_code, HTTPStatus.FOUND)
+
+        lots = Lot.objects.order_by("lab__name")
+        self.assertEqual([lot.lab for lot in lots], self.labs)
+        for lot in lots:
+            self.assertEqual(lot.amount_remaining, 500)
+            self.assertEqual(lot.consumption_priority, 3)
+            self.assertEqual(lot.notes, "Pilot programme")
+            self.assertEqual(lot.created_by, self.admin_user)
+            self.assertEqual(lot.entries.get().entry_type, EntryType.GRANT)
+        ids = ",".join(str(lot.pk) for lot in Lot.objects.order_by("lab__name"))
+        self.assertIn(f"id__in={ids}", response["Location"])
+
+    def test_confirm_settles_each_labs_deficit(self):
+        deficit = make_deficit(self.labs[0], Unit.STUDY_CREDIT, 1)
+        self.post(
+            "confirm",
+            unit=Unit.STUDY_CREDIT,
+            grant_type=GrantType.COMPLIMENTARY,
+            amount_granted=2,
+            points_per_credit=200,
+            granted_at_0="2026-01-01",
+            expires_at_0="",
+            expires_at_1="",
+        )
+        deficit.refresh_from_db()
+        self.assertEqual(deficit.amount_remaining, 0)
+        self.assertEqual(services.lab_balance(self.labs[0], Unit.STUDY_CREDIT), 1)
+        self.assertEqual(services.lab_balance(self.labs[1], Unit.STUDY_CREDIT), 2)
+
+    def test_invalid_form_shows_errors_and_saves_nothing(self):
+        response = self.post("confirm", unit=Unit.STUDY_CREDIT, amount_granted=1)
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertIn("points_per_credit", response.context["form"].errors)
+        self.assertFalse(Lot.objects.exists())
+
+    def test_study_allowance_rejected(self):
+        response = self.post("confirm", grant_type=GrantType.STUDY_ALLOWANCE)
+        self.assertIn("grant_type", response.context["form"].errors)
+        self.assertFalse(Lot.objects.exists())
+
+    def test_failure_for_one_lab_grants_nothing(self):
+        real_grant = services.grant
+
+        def fail_on_last_lab(lab, *args, **kwargs):
+            if lab == self.labs[-1]:
+                raise ValueError("Boom.")
+            return real_grant(lab, *args, **kwargs)
+
+        with mock.patch.object(services, "grant", side_effect=fail_on_last_lab):
+            response = self.post("confirm")
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertIn("Lab 2: Boom.", str(response.context["form"].non_field_errors()))
+        self.assertFalse(Lot.objects.exists())
+        self.assertFalse(LedgerEntry.objects.exists())
+
+    def test_action_requires_add_lot_permission(self):
+        staff = User.objects.create_user("staff", "pw")
+        staff.is_staff = True
+        staff.save()
+        staff.user_permissions.add(Permission.objects.get(codename="view_lab"))
+        GoogleAuthenticatorTOTP.objects.create(user=staff, activated=True)
+        # A fresh client: logging in over another user's session flushes its 2FA flag.
+        self.client = Force2FAClient()
+        self.client.force_login(staff)
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        lab_admin = site._registry[Lab]
+        self.assertNotIn("grant_lots", lab_admin.get_actions(response.wsgi_request))
+
+        self.post("confirm")
+        self.assertFalse(Lot.objects.exists())
