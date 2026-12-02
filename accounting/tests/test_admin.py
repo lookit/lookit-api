@@ -276,6 +276,13 @@ class GrantLotsToLabsActionTestCase(TestCase):
         self.assertEqual(response.status_code, HTTPStatus.OK)
         self.assertTrue(response.context["confirming"])
         self.assertFalse(Lot.objects.exists())
+        # The details are shown read-only, as on a saved lot's admin page.
+        self.assertContains(response, '<div class="readonly">Pilot programme</div>')
+        self.assertContains(
+            response, f'<div class="readonly">{GrantType.TOP_UP.label}</div>'
+        )
+        self.assertContains(response, 'type="hidden" name="amount_granted"')
+        self.assertNotContains(response, 'type="number" name="amount_granted"')
 
     def test_edit_returns_to_form(self):
         response = self.post("edit")
