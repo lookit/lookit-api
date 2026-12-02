@@ -175,13 +175,14 @@ class GrantLotsToLabsMixin:
             "labs": labs,
             "form": form,
             # Rendered with the admin's own fieldset template, like the Add lot form.
+            # On the review step every field is read-only, as on a saved lot's page.
             "adminform": admin.helpers.AdminForm(
                 form,
                 [(None, {"fields": self.batch_grant_fields})],
                 prepopulated_fields={},
-                model_admin=self,
+                readonly_fields=self.batch_grant_fields if confirming else (),
+                model_admin=self.admin_site._registry[Lot],
             ),
-            "summary": self._summary(form.instance) if confirming else None,
             "confirming": confirming,
             "media": self.media + form.media,
             "action_name": "grant_lots",
@@ -225,18 +226,6 @@ class GrantLotsToLabsMixin:
                         f"{lab.name}: {error} No lots were granted."
                     ) from error
         return created
-
-    def _summary(self, lot):
-        rows = []
-        for name in self.batch_grant_fields:
-            field = Lot._meta.get_field(name)
-            value = getattr(lot, name)
-            if field.choices and value is not None:
-                value = getattr(lot, f"get_{name}_display")()
-            if value is None or value == "":
-                value = "—"
-            rows.append((field.verbose_name.capitalize(), value))
-        return rows
 
 
 @admin.register(LedgerEntry)

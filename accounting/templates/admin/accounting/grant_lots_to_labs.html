@@ -37,18 +37,6 @@
                     <strong>Grant this to each of the {{ labs|length }} lab(s) below?</strong>
                     Each lab gets its own lot. Ledger entries cannot be deleted, so a mistake has to be corrected with an adjustment.
                 </p>
-                <fieldset class="module aligned">
-                    {% for label, value in summary %}
-                        <div class="form-row">
-                            <div>
-                                <div class="flex-container">
-                                    <label>{{ label }}:</label>
-                                    <div class="readonly">{{ value }}</div>
-                                </div>
-                            </div>
-                        </div>
-                    {% endfor %}
-                </fieldset>
             {% else %}
                 <input type="hidden" name="_grant_step" value="review">
                 {% if form.errors %}
@@ -57,10 +45,10 @@
                     </p>
                     {{ form.non_field_errors }}
                 {% endif %}
-                {% for fieldset in adminform %}
-                    {% include "admin/includes/fieldset.html" with heading_level=2 prefix="fieldset" id_prefix=0 id_suffix=forloop.counter0 %}
-                {% endfor %}
             {% endif %}
+            {% for fieldset in adminform %}
+                {% include "admin/includes/fieldset.html" with heading_level=2 prefix="fieldset" id_prefix=0 id_suffix=forloop.counter0 %}
+            {% endfor %}
             <fieldset class="module">
                 <h2>Labs ({{ labs|length }})</h2>
                 <ul>
