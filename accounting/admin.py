@@ -49,7 +49,14 @@ class LotAdmin(admin.ModelAdmin):
         "expires_at",
         "expired_at",
     )
-    list_filter = ("unit", "grant_type", "study_scope", "study", "lab")
+    # Only studies and labs that have lots are listed, not every row in the database.
+    list_filter = (
+        "unit",
+        "grant_type",
+        "study_scope",
+        ("study", admin.RelatedOnlyFieldListFilter),
+        ("lab", admin.RelatedOnlyFieldListFilter),
+    )
     search_fields = ("uuid", "lab__name", "study__name", "notes")
     raw_id_fields = ("lab", "study")
     date_hierarchy = "granted_at"
@@ -243,7 +250,13 @@ class LedgerEntryAdmin(admin.ModelAdmin):
         "response_uuid",
         "group_id",
     )
-    list_filter = ("unit", "entry_type", "lot__grant_type", "lab")
+    # Only labs that have ledger entries are listed, not every lab in the database.
+    list_filter = (
+        "unit",
+        "entry_type",
+        "lot__grant_type",
+        ("lab", admin.RelatedOnlyFieldListFilter),
+    )
     search_fields = (
         "uuid",
         "group_id",
