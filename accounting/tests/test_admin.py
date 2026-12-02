@@ -156,6 +156,36 @@ class AccountingAdminTestCase(TestCase):
         self.assertEqual(lot.amount_granted, 10)
         self.assertEqual(lot.unit, Unit.POINT)
 
+    def test_list_filters_only_offer_studies_and_labs_with_lots(self):
+        allowance = services.grant(
+            self.lab, 10, Unit.POINT, GrantType.STUDY_ALLOWANCE, study=self.study
+        )
+        other_lab = make_lab()
+        services.grant(other_lab, 5, Unit.POINT, GrantType.TOP_UP)
+        # Neither of these has a lot, so neither should be offered as a filter.
+        unused_lab = make_lab()
+        unused_study = make_study(unused_lab)
+
+        def choices(url, field):
+            response = self.client.get(url)
+            spec = next(
+                spec
+                for spec in response.context["cl"].filter_specs
+                if getattr(spec, "field_path", None) == field
+            )
+            return {pk for pk, _ in spec.lookup_choices}
+
+        lots_url = reverse("admin:accounting_lot_changelist")
+        self.assertEqual(choices(lots_url, "study"), {self.study.pk})
+        self.assertNotIn(unused_study.pk, choices(lots_url, "study"))
+        self.assertEqual(choices(lots_url, "lab"), {self.lab.pk, other_lab.pk})
+
+        entries_url = reverse("admin:accounting_ledgerentry_changelist")
+        self.assertEqual(choices(entries_url, "lab"), {self.lab.pk, other_lab.pk})
+
+        response = self.client.get(lots_url, {"study__id__exact": self.study.pk})
+        self.assertEqual(list(response.context["cl"].result_list), [allowance])
+
     def test_list_views_render(self):
         services.grant(
             self.lab, 10, Unit.POINT, GrantType.STUDY_ALLOWANCE, study=self.study
