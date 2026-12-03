@@ -51,6 +51,24 @@ def mock_commit_response(commit_date):
     )
 
 
+def mock_rate_limited_response():
+    """A GitHub 429, with the error message and headers GitHub sends with one."""
+    return Mock(
+        ok=False,
+        status_code=HTTPStatus.TOO_MANY_REQUESTS,
+        json=Mock(
+            return_value={"message": "You have exceeded a secondary rate limit."}
+        ),
+        headers={
+            "x-ratelimit-limit": "60",
+            "x-ratelimit-remaining": "58",
+            "x-ratelimit-reset": "1796253154",
+            "retry-after": "60",
+            "x-github-request-id": "ABCD:1234",
+        },
+    )
+
+
 @override_settings(EMBER_EXP_PLAYER_REPO=DEFAULT_REPO)
 class GetRepoPathTestCase(TestCase):
     @parameterized.expand(
@@ -197,6 +215,124 @@ class GetCommitDatetimeTestCase(TestCase):
         self.assertIsNone(commit_datetime)
         self.assertEqual(error, EFP_VERSION_UNVERIFIABLE)
 
+    @patch("studies.helpers.requests.get")
+    def test_rate_limit_log_carries_githubs_message_and_headers(self, mock_get):
+        """These are what tell the hourly quota apart from GitHub's other limits."""
+        mock_get.return_value = mock_rate_limited_response()
+
+        with self.assertLogs("studies.helpers", level="WARNING") as logs:
+            get_commit_datetime(DEFAULT_REPO, SUPPORTED_SHA)
+
+        [log_line] = logs.output
+        self.assertIn(
+            f"GitHub returned 429 when checking commit {SUPPORTED_SHA}.", log_line
+        )
+        self.assertIn("message='You have exceeded a secondary rate limit.'", log_line)
+        self.assertIn("x-ratelimit-remaining=58", log_line)
+        self.assertIn("x-ratelimit-reset=1796253154", log_line)
+        self.assertIn("retry-after=60", log_line)
+        self.assertIn("x-github-request-id=ABCD:1234", log_line)
+
+    @patch("studies.helpers.requests.get")
+    def test_error_log_survives_a_non_json_body(self, mock_get):
+        """A proxy's HTML error page still gets the status logged, with no message."""
+        mock_get.return_value = Mock(
+            ok=False,
+            status_code=HTTPStatus.BAD_GATEWAY,
+            json=Mock(side_effect=requests.exceptions.JSONDecodeError("", "", 0)),
+            headers={},
+        )
+
+        with self.assertLogs("studies.helpers", level="WARNING") as logs:
+            commit_datetime, error = get_commit_datetime(DEFAULT_REPO, SUPPORTED_SHA)
+
+        self.assertEqual(error, EFP_VERSION_UNVERIFIABLE)
+        [log_line] = logs.output
+        self.assertIn("GitHub returned 502", log_line)
+        self.assertIn("message=None", log_line)
+
+    @patch("studies.helpers.requests.get")
+    def test_unreachable_log_names_the_exception(self, mock_get):
+        """A timeout, a refused connection and a DNS failure need different fixes."""
+        mock_get.side_effect = requests.exceptions.ConnectTimeout("connect timed out")
+
+        with self.assertLogs("studies.helpers", level="WARNING") as logs:
+            get_commit_datetime(DEFAULT_REPO, SUPPORTED_SHA)
+
+        [log_line] = logs.output
+        self.assertIn("ConnectTimeout", log_line)
+        self.assertIn("connect timed out", log_line)
+
+    @patch("studies.helpers.requests.get")
+    def test_caches_the_date_after_a_successful_lookup(self, mock_get):
+        mock_get.return_value = mock_commit_response(SUPPORTED_COMMIT_DATE)
+
+        first = get_commit_datetime(DEFAULT_REPO, SUPPORTED_SHA)
+        second = get_commit_datetime(DEFAULT_REPO, SUPPORTED_SHA)
+
+        self.assertEqual(first, (SUPPORTED_COMMIT_DATE, None))
+        self.assertEqual(second, (SUPPORTED_COMMIT_DATE, None))
+        mock_get.assert_called_once()
+
+    @patch("studies.helpers.requests.get")
+    def test_cache_is_keyed_by_sha(self, mock_get):
+        mock_get.side_effect = [
+            mock_commit_response(SUPPORTED_COMMIT_DATE),
+            mock_commit_response(DEPRECATED_COMMIT_DATE),
+        ]
+
+        supported, _ = get_commit_datetime(DEFAULT_REPO, SUPPORTED_SHA)
+        deprecated, _ = get_commit_datetime(DEFAULT_REPO, DEPRECATED_SHA)
+
+        self.assertEqual(supported, SUPPORTED_COMMIT_DATE)
+        self.assertEqual(deprecated, DEPRECATED_COMMIT_DATE)
+        self.assertEqual(mock_get.call_count, 2)
+
+    @patch("studies.helpers.requests.get")
+    def test_cache_is_keyed_by_repo(self, mock_get):
+        """A fork can carry the same SHA, and its date comes from its own repo."""
+        mock_get.side_effect = [
+            mock_commit_response(SUPPORTED_COMMIT_DATE),
+            mock_commit_response(DEPRECATED_COMMIT_DATE),
+        ]
+
+        get_commit_datetime(DEFAULT_REPO, SUPPORTED_SHA)
+        fork_date, _ = get_commit_datetime(CUSTOM_REPO, SUPPORTED_SHA)
+
+        self.assertEqual(fork_date, DEPRECATED_COMMIT_DATE)
+        self.assertEqual(mock_get.call_count, 2)
+
+    @parameterized.expand(
+        [
+            ("rate limited", mock_rate_limited_response()),
+            ("unknown sha", Mock(ok=False, status_code=HTTPStatus.NOT_FOUND)),
+            ("unreachable", requests.exceptions.ConnectionError()),
+            (
+                "unexpected response",
+                Mock(ok=True, status_code=HTTPStatus.OK, json=Mock(return_value={})),
+            ),
+        ]
+    )
+    @patch("studies.helpers.logger")
+    @patch("studies.helpers.requests.get")
+    def test_failures_are_not_cached(self, _name, first_outcome, mock_get, _logger):
+        """A retry has to go back to GitHub, or one bad moment would stick for good.
+
+        An unknown SHA isn't cached either, since it may just not be pushed yet.
+        """
+        mock_get.side_effect = [
+            first_outcome,
+            mock_commit_response(SUPPORTED_COMMIT_DATE),
+        ]
+
+        first_datetime, first_error = get_commit_datetime(DEFAULT_REPO, SUPPORTED_SHA)
+        retry = get_commit_datetime(DEFAULT_REPO, SUPPORTED_SHA)
+
+        self.assertIsNone(first_datetime)
+        self.assertIsNotNone(first_error)
+        self.assertEqual(retry, (SUPPORTED_COMMIT_DATE, None))
+        self.assertEqual(mock_get.call_count, 2)
+
 
 class GetBranchHeadShaTestCase(TestCase):
     @patch("studies.helpers.requests.get")
@@ -244,6 +380,19 @@ class GetBranchHeadShaTestCase(TestCase):
 
         self.assertIsNone(sha)
         self.assertEqual(error, EFP_LATEST_VERSION_UNRESOLVABLE)
+
+    @patch("studies.helpers.requests.get")
+    def test_rate_limit_log_carries_githubs_message_and_headers(self, mock_get):
+        mock_get.return_value = mock_rate_limited_response()
+
+        with self.assertLogs("studies.helpers", level="WARNING") as logs:
+            sha, error = get_branch_head_sha(DEFAULT_REPO, "master")
+
+        self.assertEqual(error, EFP_LATEST_VERSION_UNRESOLVABLE)
+        [log_line] = logs.output
+        self.assertIn("GitHub returned 429 when resolving branch master.", log_line)
+        self.assertIn("message='You have exceeded a secondary rate limit.'", log_line)
+        self.assertIn("x-ratelimit-remaining=58", log_line)
 
     @patch("studies.helpers.requests.get")
     def test_unexpected_response_is_recoverable(self, mock_get):
