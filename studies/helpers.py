@@ -196,8 +196,8 @@ def get_commit_datetime(player_repo_url, sha):
         commit_datetime = datetime.fromisoformat(
             response.json()["commit"]["committer"]["date"]
         )
-    except (ValueError, KeyError, TypeError, requests.exceptions.JSONDecodeError):
-        logger.warning(f"Unexpected GitHub response when checking commit {sha}.")
+    except (ValueError, KeyError, TypeError, requests.exceptions.JSONDecodeError) as e:
+        logger.warning(f"Unexpected GitHub response when checking commit {sha}: {e!r}")
         return None, EFP_VERSION_UNVERIFIABLE
 
     cache.set(cache_key, commit_datetime, timeout=None)
@@ -226,20 +226,23 @@ def get_branch_head_sha(player_repo_url, branch):
             timeout=GITHUB_API_TIMEOUT,
             headers={"Accept": "application/vnd.github+json"},
         )
-    except requests.exceptions.RequestException:
-        logger.warning(f"Could not reach GitHub to resolve branch {branch}.")
+    except requests.exceptions.RequestException as e:
+        logger.warning(f"Could not reach GitHub to resolve branch {branch}: {e!r}")
         return None, EFP_LATEST_VERSION_UNRESOLVABLE
 
     if not response.ok:
         logger.warning(
-            f"GitHub returned {response.status_code} when resolving branch {branch}."
+            f"GitHub returned {response.status_code} when resolving branch {branch}. "
+            f"{describe_github_response(response)}"
         )
         return None, EFP_LATEST_VERSION_UNRESOLVABLE
 
     try:
         return response.json()["object"]["sha"], None
-    except (KeyError, TypeError, requests.exceptions.JSONDecodeError):
-        logger.warning(f"Unexpected GitHub response when resolving branch {branch}.")
+    except (KeyError, TypeError, requests.exceptions.JSONDecodeError) as e:
+        logger.warning(
+            f"Unexpected GitHub response when resolving branch {branch}: {e!r}"
+        )
         return None, EFP_LATEST_VERSION_UNRESOLVABLE
 
 
