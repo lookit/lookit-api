@@ -10,6 +10,7 @@ from http import HTTPStatus
 from unittest.mock import Mock, patch
 
 import requests
+from django.core.cache import cache
 from django.test import TestCase, override_settings
 from parameterized import parameterized
 
@@ -122,6 +123,11 @@ class IsDefaultPlayerRepoTestCase(TestCase):
 
 
 class GetCommitDatetimeTestCase(TestCase):
+    def setUp(self):
+        # Commit dates are cached across calls, and these tests give the same SHA
+        # different dates and failures.
+        cache.clear()
+
     @patch("studies.helpers.requests.get")
     def test_returns_committer_date(self, mock_get):
         mock_get.return_value = mock_commit_response(SUPPORTED_COMMIT_DATE)
@@ -256,6 +262,11 @@ class GetBranchHeadShaTestCase(TestCase):
 
 @override_settings(EMBER_EXP_PLAYER_REPO=DEFAULT_REPO)
 class EFPRunnerVersionErrorTestCase(TestCase):
+    def setUp(self):
+        # Commit dates are cached across calls, and these tests give the same SHA
+        # different dates.
+        cache.clear()
+
     @patch("studies.helpers.requests.get")
     def test_commit_before_the_cutoff_is_rejected(self, mock_get):
         mock_get.return_value = mock_commit_response(DEPRECATED_COMMIT_DATE)
