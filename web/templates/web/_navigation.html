@@ -5,7 +5,7 @@
 {% trans "Studies" as studies %}
 {% trans "FAQ" as faq %}
 {% trans "The Scientists" as scientists %}
-{% trans "Resources" as resources %}
+{% trans "Partner with CHS" as partner %}
 {% trans "My Account" as my_account %}
 {% trans "My Past Studies" as my_past_studies %}
 {% trans "Logout" as logout %}
@@ -31,7 +31,7 @@
                     {% nav_link request 'web:studies-list' studies %}
                     {% nav_link request 'web:faq' faq %}
                     {% nav_link request 'web:scientists' scientists %}
-                    {% nav_link request 'web:resources' resources %}
+                    {% nav_link request 'web:support' partner %}
                 </div>
                 <div class="navbar-nav nav-pills navbar-collapse collapse collapse1 justify-content-end">
                     {% if user.is_authenticated %}

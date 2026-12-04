@@ -1,0 +1,206 @@
+{% extends "web/base.html" %}
+{% load static %}
+{% load web_extras %}
+{% block head %}
+    <script src="{% static 'js/support.js' %}" defer></script>
+{% endblock head %}
+{% block title %}
+    Support and Partner with CHS
+{% endblock title %}
+{% block content %}
+    {% page_title "Support and Partner with Children Helping Science" %}
+    <div class="m-4">
+        <p>
+            Children Helping Science (CHS) is a data collection platform that connects families and researchers
+            for video-based remote studies that take place in the home.
+        </p>
+        <p>
+            CHS runs as a collaboration between the Children Helping Science project at fiscal sponsor Science
+            &amp; Technology Futures (501c3) and Laura Schulz's Early Childhood Cognition Lab at MIT. Since 2020,
+            we have enabled over 1,000 studies and 120+ published journal articles, from researchers at 175+
+            institutions, with a community of 18,000+ participating families.
+        </p>
+        <p>Maintaining and improving CHS takes ongoing support - here are some ways you can help!</p>
+    </div>
+    <h2 class="subheading" id="funders-and-partners">For funders and partners</h2>
+    <div class="m-4">
+        <p>
+            We work with funders, foundations, and organizations that want to scale up research with children
+            and families to make it faster, more open, and more accessible. If you are interested in any of the
+            following, please <a href="mailto:melissa@childrenhelpingscience.org">get in touch</a>!
+        </p>
+        <ul>
+            <li>Finding out if CHS can support you or your partners' research needs</li>
+            <li>Funding the platform's operating costs or specific new capabilities</li>
+            <li>Securely collecting novel datasets of speech, video, or other child data</li>
+            <li>Collaborating on research infrastructure, data sharing, or tools for families</li>
+            <li>
+                Expanding recruiting efforts, reaching and serving families through trusted organizations and
+                programs
+            </li>
+        </ul>
+    </div>
+    <h2 class="subheading" id="donate">Donate</h2>
+    <div class="m-4">
+        <p>
+            Thanks to our sponsors, CHS is free for academic researchers who need it, but it is not free to run.
+            Gifts from researchers, families, and friends of the project go directly toward keeping the platform
+            running and improving.
+        </p>
+        <p>
+            <strong>Note for researchers:</strong> This link is for charitable donations only - please don't
+            accidentally charge your lab or grant accounts!
+        </p>
+        <div class="row justify-content-center my-4">
+            <div class="col-md-8 col-lg-6">
+                <div class="bg-light border rounded-3 shadow-sm p-3 p-sm-4 text-center">
+                    <label for="donation-location" class="form-label fs-5">Choose your location</label>
+                    <select id="donation-location" class="form-select text-center mb-3">
+                        <option value="" selected>Select your location</option>
+                        <option value="outside-us">Outside the USA or not listed</option>
+                        {% for code, name in us_states %}<option value="{{ code }}">{{ name }}</option>{% endfor %}
+                    </select>
+                    <div aria-live="polite">
+                        <p id="donation-location-prompt" class="small mb-0">
+                            We ask for your location because charitable giving rules vary by state &amp; country.
+                        </p>
+                        <div id="donation-mit" hidden>
+                            <p class="small">
+                                Donations are received by the Early Childhood Cognition Lab at MIT, in a dedicated
+                                fund that supports Children Helping Science.
+                            </p>
+                            <a class="btn btn-primary btn-lg"
+                               href="https://giving.mit.edu/give/to?fundId=3882820"
+                               target="_blank"
+                               rel="noopener">Give to the Children Helping Science Fund at MIT</a>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+    <h2 class="subheading" id="researchers">For researchers</h2>
+    <div class="m-4">
+        <p>
+            Children Helping Science is a unique resource that we've built together as a community, and its
+            long-term future is not secured yet. We are working hard to support this valuable research
+            infrastructure for the field, and we need your help in both monetary and non-monetary ways.
+        </p>
+    </div>
+    <h3 class="mt-5 mb-3 mx-4">Paying for CHS</h3>
+    <div class="m-4">
+        <p>
+            Starting in January 2027, membership and single-study licenses will be available for purchase. If
+            you are a researcher at an academic or nonprofit institution, please see our
+            {# TODO: link to the pricing page once it exists. #}
+            pricing page.
+        </p>
+        <p>
+            If you are not currently able to afford these prices, please get in touch - we want to help you use
+            CHS! Thanks to generous philanthropic support, academic labs that need financial assistance are
+            eligible for a fee waiver to access the platform. Both full and partial waivers are available -
+            please reach out (<a href="mailto:support@childrenhelpingscience.org">support@childrenhelpingscience.org</a>)
+            to discuss your needs with us!
+        </p>
+        <p>
+            If you are writing a budget for a new grant application to collect data on CHS,
+            <strong>please include these platform costs</strong> (separate from payments that you make to
+            participants). If you are unable to cover the full amount, please write in as high a percentage of
+            the licensing fee as your project will permit. Feel free to get in touch with any questions about
+            how to describe CHS in your grant!
+        </p>
+        <p>
+            If you are interested in collaborating with CHS in another way (for instance, to build new features
+            you need for your study), or if you are a non-academic researcher, we'd love to talk about how we can
+            work with you - please reach out at
+            <a href="mailto:support@childrenhelpingscience.org">support@childrenhelpingscience.org</a>!
+        </p>
+    </div>
+    <h3 class="mt-5 mb-3 mx-4">How researchers can support CHS</h3>
+    <h4 class="mt-4 mb-3 mx-4">Recruit participants</h4>
+    <div class="m-4">
+        <p>
+            The participant pool at CHS has been built almost entirely by individual labs recruiting a family
+            for a study, who has a good experience and decides to stick around and participate again. This
+            means that the vast majority of participants you have recruited or tested through CHS were brought
+            here by another lab, and all labs are expected to contribute to paying this forward.
+        </p>
+        <p>
+            You can do this in any way that works for your lab – from recruiting from an existing database,
+            posting flyers in your local preschools or social media advertisements – but the platform depends on
+            crowd-sourced marketing.
+        </p>
+        <p>
+            When you advertise your study, be sure to use the CHS link to your individual lab or study page so
+            that participants you recruit get routed into your own study first! When you use your landing page
+            to promote your own study, you not only increase the rate of enrollment in your study, you benefit
+            everyone by bringing new participating families to the site.
+        </p>
+    </div>
+    <h4 class="mt-4 mb-3 mx-4">Cite CHS</h4>
+    <div class="m-4">
+        <p>
+            The biggest way to support CHS is to cite it in any paper, poster, or presentation that uses data
+            collected on CHS (or previously Lookit), or which depends on the site in some other way. This helps
+            us show funders our impact. In your methods section, include something like the following, adjusted
+            to how you used CHS.
+        </p>
+        <ul>
+            <li>
+                Data was collected using CHS (previously known as Lookit, Scott &amp; Schulz 2017) for participant
+                management, study creation, and data collection. In addition to the automated recruitment of
+                families in the Lookit database, we also [describe your recruiting/advertising approaches.]
+            </li>
+            <li>
+                The study design was implemented using Lookit's experiment runner, which uses a JSON object
+                specifying all stimuli and presentation parameters. A text file of the JSON for this experiment
+                can be found at [online location where you upload materials], and the experiment can be
+                previewed by a logged-in user at Lookit at [preview link for your study.]
+            </li>
+        </ul>
+        <p>The corresponding citation is:</p>
+        <ul>
+            <li>
+                Scott, K., &amp; Schulz, L. (2017). Lookit (part 1): A new online platform for developmental
+                research. Open Mind, 1(1), 4-14.
+                <a href="https://doi.org/10.1162/OPMI_a_00002">https://doi.org/10.1162/OPMI_a_00002</a>
+            </li>
+        </ul>
+        <p>
+            If your experiment is closely based on one made by another researcher, please also credit that
+            person. Reach out to the study creator to learn the best way to do this.
+        </p>
+    </div>
+    <h4 class="mt-4 mb-3 mx-4">Tell us how you use CHS</h4>
+    <div class="m-4">
+        <p>
+            Developmental psychology is slow, and that can put us at a disadvantage when talking with funders
+            from faster-moving fields. Letting us know about milestones helps a lot:
+        </p>
+        <ul>
+            <li>Posting a preprint or submitting a paper</li>
+            <li>Presenting a poster or conference talk</li>
+            <li>Making guides or teaching materials to help others learn to use CHS</li>
+            <li>Submitting a grant that plans to use CHS</li>
+            <li>A surprising or cool finding</li>
+            <li>A new or unexpected way to use CHS</li>
+        </ul>
+        <p>
+            We would love to showcase your work on the CHS website. Please
+            <a href="https://docs.google.com/forms/d/e/1FAIpQLScy0DBdFNvDPsd-YkqiDkykoUmpjEfZCObOBefW7w-ekw5v0w/viewform"
+               target="_blank"
+               rel="noopener">tell us about it here</a>.
+        </p>
+    </div>
+    <h2 class="subheading" id="our-funders">Our funders</h2>
+    <div class="m-4">
+        <p>Thank you to the funders that make Children Helping Science possible!</p>
+        <ul>
+            <li>The MIT Siegel Family Quest for Intelligence</li>
+            <li>The Halis Family Foundation</li>
+            <li>foundry10</li>
+            <li>The National Science Foundation (1429216, 1823919, CCF-1231216, 2209756, 2346214)</li>
+            <li>Defense Advanced Research Projects Agency (HR001119S0005)</li>
+        </ul>
+    </div>
+{% endblock content %}
