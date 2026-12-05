@@ -1,0 +1,69 @@
+{% extends "admin/base_site.html" %}
+{% load i18n admin_urls static %}
+{% block extrahead %}
+    {{ block.super }}
+    <script src="{% url 'admin:jsi18n' %}"></script>
+    {{ media }}
+{% endblock extrahead %}
+{# forms.css gives the two-column layout, the date and time icons, and the button sizes. #}
+{% block extrastyle %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static "admin/css/forms.css" %}">
+{% endblock extrastyle %}
+{% block coltype %}
+    colM
+{% endblock coltype %}
+{% block bodyclass %}
+    {{ block.super }} app-{{ opts.app_label }} model-{{ opts.model_name }} change-form
+{% endblock bodyclass %}
+{% block breadcrumbs %}
+    <div class="breadcrumbs">
+        <a href="{% url 'admin:index' %}">{% translate "Home" %}</a>
+        &rsaquo; <a href="{% url 'admin:app_list' app_label=opts.app_label %}">{{ opts.app_config.verbose_name }}</a>
+        &rsaquo; <a href="{% url opts|admin_urlname:'changelist' %}">{{ opts.verbose_name_plural|capfirst }}</a>
+        &rsaquo; {{ title }}
+    </div>
+{% endblock breadcrumbs %}
+{% block content %}
+    <div id="content-main">
+        <form method="post">
+            {% csrf_token %}
+            {% for lab in labs %}<input type="hidden" name="{{ action_checkbox_name }}" value="{{ lab.pk }}">{% endfor %}
+            <input type="hidden" name="action" value="{{ action_name }}">
+            {% if confirming %}
+                <input type="hidden" name="_grant_step" value="confirm">
+                {% for field in form %}{{ field.as_hidden }}{% endfor %}
+                <p>
+                    <strong>Grant this to each of the {{ labs|length }} lab(s) below?</strong>
+                    Each lab gets its own lot. Ledger entries cannot be deleted, so a mistake has to be corrected with an adjustment.
+                </p>
+            {% else %}
+                <input type="hidden" name="_grant_step" value="review">
+                {% if form.errors %}
+                    <p class="errornote">
+                        {% blocktranslate count counter=form.errors.items|length %}Please correct the error below.{% plural %}Please correct the errors below.{% endblocktranslate %}
+                    </p>
+                    {{ form.non_field_errors }}
+                {% endif %}
+            {% endif %}
+            {% for fieldset in adminform %}
+                {% include "admin/includes/fieldset.html" with heading_level=2 prefix="fieldset" id_prefix=0 id_suffix=forloop.counter0 %}
+            {% endfor %}
+            <fieldset class="module">
+                <h2>Labs ({{ labs|length }})</h2>
+                <ul>
+                    {% for lab in labs %}<li>{{ lab.name }}</li>{% endfor %}
+                </ul>
+            </fieldset>
+            <div class="submit-row">
+                {% if confirming %}
+                    <input type="submit" class="default" value="Yes, grant to {{ labs|length }} lab(s)">
+                    <input type="submit" name="_grant_step" value="Edit">
+                {% else %}
+                    <input type="submit" class="default" value="Review grant">
+                {% endif %}
+                <a href="{% url 'admin:studies_lab_changelist' %}" class="closelink">{% translate "Cancel" %}</a>
+            </div>
+        </form>
+    </div>
+{% endblock content %}

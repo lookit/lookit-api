@@ -185,10 +185,9 @@ class Lab(models.Model):
         """
         one_year_ago = dutimezone.now() - timedelta(days=365)
 
-        # StudyType id=2 is external (consistent with StudyType.is_external)
         base_qs = Response.objects.filter(study__lab=self).filter(EFFECTIVELY_TALLIED_Q)
-        internal_qs = base_qs.exclude(study__study_type__id=2)
-        external_qs = base_qs.filter(study__study_type__id=2)
+        internal_qs = base_qs.exclude(study__study_type_id=StudyType.EXTERNAL_ID)
+        external_qs = base_qs.filter(study__study_type_id=StudyType.EXTERNAL_ID)
 
         internal_all = internal_qs.count()
         internal_year = internal_qs.filter(date_created__gte=one_year_ago).count()
@@ -278,6 +277,10 @@ class StudyTypeEnum(Enum):
 
 
 class StudyType(models.Model):
+    # Primary key of the external study type row. Use this in queries, where the
+    # is_external property cannot be used.
+    EXTERNAL_ID = 2
+
     name = models.CharField(max_length=255, blank=False, null=False)
 
     def __str__(self):
@@ -293,7 +296,7 @@ class StudyType(models.Model):
 
     @property
     def is_external(self):
-        return self.id == 2
+        return self.id == self.EXTERNAL_ID
 
     @property
     def is_jspsych(self):
@@ -312,7 +315,7 @@ class StudyType(models.Model):
 
     @classmethod
     def get_external(cls):
-        return cls.objects.get(id=2)
+        return cls.objects.get(id=cls.EXTERNAL_ID)
 
     @classmethod
     def get_jspsych(cls):

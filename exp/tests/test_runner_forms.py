@@ -3,6 +3,7 @@ from datetime import timedelta
 from http import HTTPStatus
 from unittest.mock import Mock, patch
 
+from django.core.cache import cache
 from django.test import TestCase, override_settings
 
 from studies.forms import EFPForm, ExternalForm, JSPsychForm, ScheduledChoice
@@ -132,6 +133,11 @@ class EFPFormTestCase(TestCase):
 )
 class EFPFormRunnerVersionTestCase(TestCase):
     """Version deprecation and blank-means-latest handling in EFPForm."""
+
+    def setUp(self):
+        # Commit dates are cached across calls, and these tests give the same SHA
+        # different dates and failures.
+        cache.clear()
 
     def form_data(self, sha, repo_url=DEFAULT_REPO):
         return {
