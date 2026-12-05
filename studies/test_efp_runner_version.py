@@ -14,6 +14,7 @@ from django.core.cache import cache
 from django.test import TestCase, override_settings
 from parameterized import parameterized
 
+from studies.experiment_builder import get_branch_sha
 from studies.helpers import (
     EFP_LATEST_VERSION_NOT_ON_GITHUB,
     EFP_LATEST_VERSION_UNRESOLVABLE,
@@ -23,6 +24,7 @@ from studies.helpers import (
     get_branch_head_sha,
     get_commit_datetime,
     get_repo_path,
+    github_api_get,
     is_default_player_repo,
 )
 from studies.models import Lab, Study, StudyType
@@ -66,6 +68,25 @@ def mock_rate_limited_response():
             "retry-after": "60",
             "x-github-request-id": "ABCD:1234",
         },
+    )
+
+
+def mock_branch_response():
+    """A GitHub refs API response for a branch pointing at HEAD_SHA."""
+    return Mock(
+        ok=True,
+        status_code=HTTPStatus.OK,
+        json=Mock(return_value={"object": {"sha": HEAD_SHA}}),
+    )
+
+
+def mock_bad_credentials_response():
+    """GitHub's 401 for an expired, revoked or mistyped token."""
+    return Mock(
+        ok=False,
+        status_code=HTTPStatus.UNAUTHORIZED,
+        json=Mock(return_value={"message": "Bad credentials"}),
+        headers={"x-github-request-id": "ABCD:5678"},
     )
 
 
@@ -138,6 +159,107 @@ class IsDefaultPlayerRepoTestCase(TestCase):
         """The default repo is env-configurable, so it can't be captured at import."""
         self.assertTrue(is_default_player_repo(CUSTOM_REPO))
         self.assertFalse(is_default_player_repo(DEFAULT_REPO))
+
+
+TEST_TOKEN = "github_pat_test"
+COMMITS_API_URL = f"https://api.github.com/repos/lookit/ember-lookit-frameplayer/commits/{SUPPORTED_SHA}"
+
+
+@override_settings(GITHUB_API_TOKEN=TEST_TOKEN)
+class GitHubApiGetTestCase(TestCase):
+    def setUp(self):
+        cache.clear()
+
+    @patch("studies.helpers.requests.get")
+    def test_sends_the_token(self, mock_get):
+        github_api_get(COMMITS_API_URL)
+
+        self.assertEqual(
+            mock_get.call_args.kwargs["headers"]["Authorization"],
+            f"Bearer {TEST_TOKEN}",
+        )
+
+    @override_settings(GITHUB_API_TOKEN="")
+    @patch("studies.helpers.requests.get")
+    def test_unauthenticated_without_a_token(self, mock_get):
+        github_api_get(COMMITS_API_URL)
+
+        mock_get.assert_called_once()
+        self.assertNotIn("Authorization", mock_get.call_args.kwargs["headers"])
+
+    @parameterized.expand(
+        [
+            ("github web page", f"{DEFAULT_REPO}/commit/{SUPPORTED_SHA}"),
+            ("non github host", f"{NON_GITHUB_REPO}/commit/{SUPPORTED_SHA}"),
+            ("lookalike host", "https://api.github.com.example.com/repos/a/b"),
+            ("plain http", "http://api.github.com/repos/a/b"),
+        ]
+    )
+    @patch("studies.helpers.requests.get")
+    def test_refuses_urls_outside_the_github_api(self, _name, url, mock_get):
+        """Repo URLs are the researcher's to set, and the token mustn't follow them."""
+        with self.assertRaises(ValueError):
+            github_api_get(url)
+
+        mock_get.assert_not_called()
+
+    @patch("studies.helpers.requests.get")
+    def test_rejected_token_falls_back_to_unauthenticated(self, mock_get):
+        ok_response = mock_commit_response(SUPPORTED_COMMIT_DATE)
+        mock_get.side_effect = [mock_bad_credentials_response(), ok_response]
+
+        with self.assertLogs("studies.helpers", level="ERROR") as logs:
+            response = github_api_get(COMMITS_API_URL)
+
+        self.assertIs(response, ok_response)
+        self.assertEqual(mock_get.call_count, 2)
+        self.assertNotIn("Authorization", mock_get.call_args.kwargs["headers"])
+        self.assertIn("GITHUB_API_TOKEN", logs.output[0])
+        self.assertIn("message='Bad credentials'", logs.output[0])
+        self.assertNotIn(TEST_TOKEN, logs.output[0])
+
+    @patch("studies.helpers.requests.get")
+    def test_other_failures_are_returned_without_a_retry(self, mock_get):
+        """Only a rejected token is retried. A rate limit is the caller's to report."""
+        mock_get.return_value = mock_rate_limited_response()
+
+        response = github_api_get(COMMITS_API_URL)
+
+        self.assertEqual(response.status_code, HTTPStatus.TOO_MANY_REQUESTS)
+        mock_get.assert_called_once()
+
+    @parameterized.expand(
+        [
+            (
+                "commit date check",
+                lambda: get_commit_datetime(DEFAULT_REPO, SUPPORTED_SHA),
+                mock_commit_response(SUPPORTED_COMMIT_DATE),
+            ),
+            (
+                "latest version lookup",
+                lambda: get_branch_head_sha(DEFAULT_REPO, "master"),
+                mock_branch_response(),
+            ),
+            (
+                "build",
+                lambda: get_branch_sha(DEFAULT_REPO, "master"),
+                mock_branch_response(),
+            ),
+        ]
+    )
+    @patch("studies.helpers.requests.get")
+    def test_every_github_api_lookup_sends_the_token(
+        self, _name, lookup, response, mock_get
+    ):
+        mock_get.return_value = response
+
+        lookup()
+
+        mock_get.assert_called_once()
+        self.assertEqual(
+            mock_get.call_args.kwargs["headers"]["Authorization"],
+            f"Bearer {TEST_TOKEN}",
+        )
 
 
 class GetCommitDatetimeTestCase(TestCase):
