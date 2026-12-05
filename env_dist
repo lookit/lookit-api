@@ -82,6 +82,12 @@ JSPSYCH_S3_BUCKET=
 EMBER_EXP_PLAYER_BRANCH=master
 EMBER_EXP_PLAYER_REPO=https://github.com/lookit/ember-lookit-frameplayer
 
+# GitHub token for the GitHub API requests that check and build experiment runner versions. Optional: without it
+# those requests are unauthenticated, which GitHub limits to 60 an hour per IP address, and more strictly still in
+# practice. Create a fine-grained personal access token at https://github.com/settings/personal-access-tokens with
+# "Public repositories" access and no permissions added. Use a separate token for each environment.
+# GITHUB_API_TOKEN=
+
 # RabbitMQ settings. Only change if you have configured rabbitmq differently yourself.
 RABBITMQ_HOST=localhost
 RABBITMQ_PASSWORD=admin
