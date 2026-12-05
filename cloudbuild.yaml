@@ -141,8 +141,10 @@ steps:
 # SENTRY_AUTH_TOKEN is decrypted before this step runs.
 # Note: Need a shell to resolve environment variables with $$
 # Since sentry-cli image is based on alpine, we use `ash`
+# Pinned to v3: from 4.0.0 the image is distroless (no shell at all), the
+# binary is called `sentry` instead of `sentry-cli`.
 - id: create-sentry-release
-  name: getsentry/sentry-cli
+  name: getsentry/sentry-cli:3.8.2
   entrypoint: ash
   args:
   - '-c'
