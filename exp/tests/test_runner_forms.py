@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 
 from django.core.cache import cache
 from django.test import TestCase, override_settings
+from parameterized import parameterized
 
 from studies.forms import EFPForm, ExternalForm, JSPsychForm, ScheduledChoice
 from studies.helpers import (
@@ -182,6 +183,28 @@ class EFPFormRunnerVersionTestCase(TestCase):
             return Mock(ok=repo_status == HTTPStatus.OK, status_code=repo_status)
 
         return side_effect
+
+    @parameterized.expand(
+        [
+            ("default repo, pinned version", DEFAULT_REPO, SUPPORTED_SHA),
+            ("default repo, latest version", DEFAULT_REPO, ""),
+            ("custom repo", CUSTOM_REPO, SUPPORTED_SHA),
+        ]
+    )
+    @override_settings(GITHUB_API_TOKEN="github_pat_test")
+    @patch("studies.forms.requests.get")
+    def test_token_only_goes_to_the_github_api(self, _name, repo_url, sha, mock_get):
+        """The repo URL is the researcher's to set, so requests to it get no token."""
+        mock_get.side_effect = self.mock_get_side_effect()
+
+        form = EFPForm(data=self.form_data(sha, repo_url=repo_url))
+
+        self.assertTrue(form.is_valid())
+        for call in mock_get.call_args_list:
+            sent_token = "Authorization" in (call.kwargs.get("headers") or {})
+            self.assertEqual(
+                sent_token, call.args[0].startswith("https://api.github.com/")
+            )
 
     @patch("studies.forms.requests.get")
     def test_supported_version_saves(self, mock_get):
