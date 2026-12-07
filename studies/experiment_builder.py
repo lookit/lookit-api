@@ -14,7 +14,7 @@ from django.conf import settings
 from django.core.files import File
 
 from project import storages
-from studies.helpers import get_repo_path, send_mail
+from studies.helpers import get_repo_path, github_api_get, send_mail
 
 logger = logging.getLogger(__name__)
 
@@ -283,7 +283,7 @@ class EmberFrameplayerBuilder(ExperimentBuilder):
 
 def get_branch_sha(repo_url, branch):
     api_url = f"https://api.github.com/repos/{get_repo_path(repo_url)}/git/refs/heads/{branch}"
-    response = requests.get(api_url)
+    response = github_api_get(api_url)
     sha = response.json()["object"]["sha"]
     return sha
 
