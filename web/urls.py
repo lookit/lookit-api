@@ -104,6 +104,11 @@ urlpatterns = [
         name="resources",
     ),
     path(
+        "support/",
+        views.SupportView.as_view(),
+        name="support",
+    ),
+    path(
         "termsofuse/",
         TemplateView.as_view(template_name="web/termsofuse.html"),
         name="termsofuse",
