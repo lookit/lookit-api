@@ -84,8 +84,16 @@ class LabDetailView(
         """The lab's point and study-credit balances, for superusers only.
 
         Points are split into the lab's unassigned points and each study's allowance,
-        since a study can only spend its own (accounting spec D10).
+        since a study can only spend its own (accounting spec D10). Study credits are
+        grouped by how many points each credit gives a study when it is approved.
         """
+        credits_by_points = {}
+        for lot in accounting.lot_balances(lab, Unit.STUDY_CREDIT):
+            # The credit deficit lot has no points_per_credit; it only affects the total.
+            if lot.points_per_credit is not None and lot.balance:
+                credits_by_points[lot.points_per_credit] = (
+                    credits_by_points.get(lot.points_per_credit, 0) + lot.balance
+                )
         unassigned = 0
         by_study = {}
         for lot in accounting.lot_balances(lab, Unit.POINT).select_related("study"):
@@ -95,6 +103,7 @@ class LabDetailView(
                 by_study[lot.study] = by_study.get(lot.study, 0) + lot.balance
         return {
             "study_credits": accounting.lab_balance(lab, Unit.STUDY_CREDIT),
+            "study_credits_by_points": sorted(credits_by_points.items(), reverse=True),
             "points_total": accounting.lab_balance(lab, Unit.POINT),
             "points_unassigned": unassigned,
             "points_by_study": sorted(
