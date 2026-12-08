@@ -138,25 +138,33 @@
                         </div>
                         <div class="card-body">
                             <h3 class="h6 fw-bold mb-2">Study credits</h3>
-                            <table class="table mb-4">
-                                <caption class="visually-hidden">The lab's study credit balance.</caption>
+                            <table class="table border-top mb-4" style="--bs-table-bg: var(--bs-card-cap-bg);">
+                                <caption class="visually-hidden">The lab's study credit balance, broken down by the points each credit gives a study when it is approved.</caption>
                                 <tbody>
+                                    {% for points_per_credit, count in ledger_balances.study_credits_by_points %}
+                                        <tr>
+                                            <th scope="row" class="fw-normal ps-4">{{ points_per_credit }} points per credit</th>
+                                            <td class="text-end">{{ count }}</td>
+                                        </tr>
+                                    {% endfor %}
                                     <tr>
-                                        <th scope="row">Total</th>
-                                        <td class="text-end">{{ ledger_balances.study_credits }}</td>
+                                        <th scope="row" class="fw-normal">Total</th>
+                                        <td class="text-end fw-bold">{{ ledger_balances.study_credits }}</td>
                                     </tr>
                                 </tbody>
                             </table>
                             <h3 class="h6 fw-bold mb-2">Points</h3>
-                            <table class="table mb-3">
+                            <table class="table border-top mb-3" style="--bs-table-bg: var(--bs-card-cap-bg);">
                                 <caption class="visually-hidden">The lab's point balance, with points broken down by study.</caption>
                                 <tbody>
                                     <tr>
-                                        <th scope="row">Unassigned</th>
+                                        <th scope="row" class="fw-normal">Unassigned</th>
                                         <td class="text-end">{{ ledger_balances.points_unassigned }}</td>
                                     </tr>
+                                    {# No line under this heading row, so the study rows read as part of its group. #}
                                     <tr>
-                                        <th scope="row">Study-Specific</th><td></td>
+                                        <th scope="row" class="fw-normal border-bottom-0">Study-Specific</th>
+                                        <td class="border-bottom-0"></td>
                                     </tr>
                                     {% for study, balance in ledger_balances.points_by_study %}
                                         <tr>
@@ -165,14 +173,18 @@
                                             </th>
                                             <td class="text-end">{{ balance }}</td>
                                         </tr>
+                                    {% empty %}
+                                        <tr>
+                                            <td colspan="2" class="fst-italic ps-4">None</td>
+                                        </tr>
                                     {% endfor %}
                                     <tr>
-                                        <th scope="row">Total</th>
+                                        <th scope="row" class="fw-normal">Total</th>
                                         <td class="text-end fw-bold">{{ ledger_balances.points_total }}</td>
                                     </tr>
                                 </tbody>
                             </table>
-                            <p class="text-muted small mb-0">Balances are the sum of the lab's ledger, including grants dated in the future. Nothing is charged against them yet.</p>
+                            <p class="text-muted small mb-0">Balances are the sum of the lab's ledger, including grants dated in the future. Nothing is charged against them yet. Study credits are not counted as points: a credit becomes study-specific points only when a study is approved.</p>
                         </div>
                     </div>
                 {% endif %}
