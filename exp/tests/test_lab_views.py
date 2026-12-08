@@ -86,12 +86,16 @@ class LabViewsTestCase(TestCase):
             page.context["ledger_balances"],
             {
                 "study_credits": 2,
+                "study_credits_by_points": [(200, 2)],
                 "points_total": 1200,
                 "points_unassigned": 1000,
                 "points_by_study": [(self.study, 200)],
             },
         )
         self.assertContains(page, "Superusers only")
+        self.assertNotContains(
+            page, '<td colspan="2" class="fst-italic ps-4">None</td>'
+        )
 
         for user in (self.researcher, self.researcher_in_lab):
             client = Force2FAClient()
@@ -109,6 +113,44 @@ class LabViewsTestCase(TestCase):
         self.assertContains(page, "Superusers only")
         self.assertNotContains(page, "CHS License and Usage")
         self.assertEqual(page.context["ledger_balances"]["points_total"], 0)
+
+    # Lab detail view: study credits are grouped by points per credit
+    def testLabDetailGroupsStudyCreditsByPointsPerCredit(self):
+        for amount, points_per_credit in ((2, 200), (1, 100), (3, 200)):
+            accounting.grant(
+                self.lab,
+                amount,
+                Unit.STUDY_CREDIT,
+                GrantType.COMPLIMENTARY,
+                points_per_credit=points_per_credit,
+            )
+        self.client.force_login(self.superuser)
+        balances = self.client.get(self.lab_detail_url).context["ledger_balances"]
+        self.assertEqual(balances["study_credits"], 6)
+        self.assertEqual(balances["study_credits_by_points"], [(200, 5), (100, 1)])
+
+    # Lab detail view: a lab with no study-specific points shows "None" under the heading
+    def testLabDetailShowsZeroPointsForCreditOnlyLab(self):
+        accounting.grant(
+            self.lab,
+            1,
+            Unit.STUDY_CREDIT,
+            GrantType.PROMOTIONAL,
+            points_per_credit=20,
+        )
+        self.client.force_login(self.superuser)
+        page = self.client.get(self.lab_detail_url)
+        balances = page.context["ledger_balances"]
+        self.assertEqual(balances["study_credits"], 1)
+        self.assertEqual(balances["study_credits_by_points"], [(20, 1)])
+        self.assertContains(page, "20 points per credit")
+        self.assertEqual(balances["points_by_study"], [])
+        self.assertRegex(
+            page.content.decode(),
+            r'<th scope="row" class="fw-normal border-bottom-0">Study-Specific</th>\s*'
+            r'<td class="border-bottom-0"></td>\s*</tr>\s*'
+            r'<tr>\s*<td colspan="2" class="fst-italic ps-4">None</td>',
+        )
 
     # Create lab view: can get as researcher
     def testCanGetCreateLabViewAsResearcher(self):
