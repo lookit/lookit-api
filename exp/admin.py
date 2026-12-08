@@ -1,6 +1,7 @@
 from django.contrib import admin
 from guardian.admin import GuardedModelAdmin
 
+from accounting.admin import GrantLotsToLabsMixin
 from studies.models import (
     ConsentRuling,
     Feedback,
@@ -33,7 +34,8 @@ class StudyAdmin(GuardedModelAdmin):
 
 
 @admin.register(Lab)
-class LabAdmin(GuardedModelAdmin):
+class LabAdmin(GrantLotsToLabsMixin, GuardedModelAdmin):
+    actions = ["grant_lots"]
     list_display = ("uuid", "name", "institution", "principal_investigator_name")
     search_fields = ["name", "institution", "principal_investigator_name"]
     raw_id_fields = ("guest_group", "readonly_group", "member_group", "admin_group")

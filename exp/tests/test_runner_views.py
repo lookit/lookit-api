@@ -3,6 +3,7 @@ from http import HTTPStatus
 from unittest.mock import Mock, patch
 
 import requests
+from django.core.cache import cache
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 from django_dynamic_fixture import G
@@ -58,6 +59,9 @@ class Force2FAClient(Client):
 
 class RunnerDetailsViewsTestCase(TestCase):
     def setUp(self):
+        # Commit dates are cached across calls, so a date cached by another test
+        # mustn't stand in for this test's mocked GitHub response.
+        cache.clear()
         self.client = Force2FAClient()
         self.efp_study_details = "exp:efp-study-edit-design"
         self.study_edit_design = "exp:study-edit-design"

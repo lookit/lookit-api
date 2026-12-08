@@ -24,7 +24,7 @@ from django.views import generic
 from django.views.generic.edit import FormView
 from django_countries import countries
 from guardian.mixins import LoginRequiredMixin
-from localflavor.us.us_states import USPS_CHOICES
+from localflavor.us.us_states import US_STATES, USPS_CHOICES
 from revproxy.views import ProxyView
 
 from accounts import forms
@@ -1050,4 +1050,14 @@ class FaqView(generic.TemplateView):
             context["captions_label"] = "English"
             context["captions_src"] = "videos/english/consent.vtt"
 
+        return context
+
+
+class SupportView(generic.TemplateView):
+    template_name = "web/support.html"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        # Used for the donation location menu, because charitable giving rules vary by state.
+        context["us_states"] = US_STATES
         return context

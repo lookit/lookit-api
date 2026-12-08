@@ -1453,3 +1453,39 @@ class JsPsychExperimentViewTestCase(TestCase):
 
         # Should include the autoload plugin
         self.assertIn(self.autoload_plugin, autoload_plugins)
+
+
+class SupportViewTestCase(TestCase):
+    def test_support_page_is_public(self):
+        response = self.client.get(reverse("web:support"))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(
+            response, "Support and Partner with Children Helping Science"
+        )
+
+    def test_nav_links_to_support_page(self):
+        response = self.client.get(reverse("web:home"))
+        self.assertContains(response, f'href="{reverse("web:support")}"')
+        self.assertContains(response, "Partner with CHS")
+
+    def test_resources_link_is_in_footer_not_nav(self):
+        response = self.client.get(reverse("web:home"))
+        html = response.content.decode()
+        resources_link = f'href="{reverse("web:resources")}"'
+        nav = html[html.index("<header") : html.index("</header>")]
+        footer = html[html.index("<footer") : html.index("</footer>")]
+        self.assertNotIn(resources_link, nav)
+        self.assertIn(resources_link, footer)
+
+    def test_location_menu_lists_all_states(self):
+        response = self.client.get(reverse("web:support"))
+        # The 50 states plus the District of Columbia.
+        self.assertEqual(len(response.context["us_states"]), 51)
+        self.assertContains(response, "Outside the USA or not listed")
+        self.assertContains(
+            response, '<option value="MA">Massachusetts</option>', html=True
+        )
+
+    def test_old_experimenter_url_redirects(self):
+        response = self.client.get("/exp/support/")
+        self.assertRedirects(response, reverse("web:support"), status_code=301)

@@ -17,6 +17,7 @@ Including another URLconf
 
 from django.urls import path
 from django.views.decorators.csrf import csrf_exempt
+from django.views.generic.base import RedirectView
 
 from exp.views import (
     LabCreateView,
@@ -60,7 +61,6 @@ from exp.views import (
     StudyResponseVideoAttachment,
     StudySingleResponseDownload,
     StudyUpdateView,
-    SupportView,
 )
 from exp.views.study import (
     ChangeStudyStatusView,
@@ -274,7 +274,11 @@ urlpatterns = [
         JsPsychPreviewView.as_view(),
         name="preview-jspsych",
     ),
-    path("support/", SupportView.as_view(), name="support"),
+    # The support page moved to the public site; keep old links working.
+    path(
+        "support/",
+        RedirectView.as_view(pattern_name="web:support", permanent=True),
+    ),
     path(
         "studies/<int:pk>/design/",
         ExperimentRunnerRedirect.as_view(),

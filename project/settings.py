@@ -137,6 +137,7 @@ INSTALLED_APPS = [
     "accounts",
     "studies",
     "exp",
+    "accounting",
     # at the bottom so overriding form widget templates have a fallback -
     # See https://stackoverflow.com/a/46836189
     "django.forms",
@@ -502,6 +503,11 @@ EMBER_EXP_PLAYER_REPO = os.environ.get(
     "EMBER_EXP_PLAYER_REPO", "https://github.com/lookit/ember-lookit-frameplayer"
 )
 EMBER_EXP_PLAYER_BRANCH = os.environ.get("EMBER_EXP_PLAYER_BRANCH", "master")
+# Optional token for GitHub REST API requests (experiment runner version checks and
+# builds). Without one those requests are unauthenticated, and GitHub limits them
+# strictly enough to make researchers' saves and builds fail. A fine-grained token
+# with no permissions added is enough: every token can read public repos.
+GITHUB_API_TOKEN = os.environ.get("GITHUB_API_TOKEN", "")
 EMBER_ADDONS_REPO = os.environ.get(
     "EMBER_ADDONS_REPO", "https://github.com/lookit/exp-addons"
 )  # leave for compatibility with previous migrations

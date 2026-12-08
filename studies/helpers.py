@@ -4,10 +4,12 @@ import logging
 import re
 from datetime import datetime, timezone
 from email.mime.image import MIMEImage
+from http import HTTPStatus
 from urllib.parse import urljoin, urlparse
 
 import requests
 from django.conf import settings
+from django.core.cache import cache
 from django.core.mail.message import EmailMultiAlternatives
 from django.db import models
 from django.template.loader import get_template
@@ -34,6 +36,19 @@ EFP_MINIMUM_COMMIT_DATE = datetime(2024, 1, 30, tzinfo=timezone.utc)
 EFP_MINIMUM_COMMIT_DATE_DISPLAY = f"{EFP_MINIMUM_COMMIT_DATE:%B %-d, %Y}"
 
 GITHUB_API_TIMEOUT = 10  # seconds
+GITHUB_API_ROOT = "https://api.github.com/"
+
+# GitHub's error message and rate-limit headers, logged when an API call fails. A 403
+# or 429 with x-ratelimit-remaining at 0 is the hourly quota; one with quota left is
+# one of GitHub's secondary limits, which the message names. x-ratelimit-reset is a
+# Unix timestamp. x-github-request-id identifies the request to GitHub support.
+GITHUB_DIAGNOSTIC_HEADERS = (
+    "x-ratelimit-limit",
+    "x-ratelimit-remaining",
+    "x-ratelimit-reset",
+    "retry-after",
+    "x-github-request-id",
+)
 
 EFP_VERSION_UNVERIFIABLE = (
     "There was a problem checking your experiment runner version on GitHub just now, so we "
@@ -104,6 +119,65 @@ def is_default_player_repo(url):
     )
 
 
+def describe_github_response(response):
+    """Summarize a failed GitHub API response for a log line.
+
+    Returns GitHub's error message and whichever of GITHUB_DIAGNOSTIC_HEADERS the
+    response carried. Never raises, since it only runs on the way to logging a failure
+    and a broken error body mustn't hide the original problem.
+    """
+    try:
+        message = response.json().get("message")
+    except (ValueError, AttributeError, TypeError):
+        # Not JSON (e.g. an HTML error page from a proxy), or not a JSON object.
+        message = None
+
+    parts = [f"message={message!r}"]
+    for name in GITHUB_DIAGNOSTIC_HEADERS:
+        value = response.headers.get(name)
+        if value is not None:
+            parts.append(f"{name}={value}")
+    return " ".join(parts)
+
+
+def github_api_get(url):
+    """GET a GitHub REST API url, authenticated with settings.GITHUB_API_TOKEN if set.
+
+    Authenticated requests get a far higher rate limit than unauthenticated ones. The
+    token is only ever sent to api.github.com: player_repo_url can point at any host,
+    so requests to URLs built from it must never carry the token. Anything else is
+    refused with a ValueError.
+
+    If GitHub rejects the token (expired, revoked or mistyped), this logs an error and
+    retries without it. A bad token then costs us the higher limit, not every check.
+
+    Raises requests.exceptions.RequestException if GitHub can't be reached.
+    """
+    if not url.startswith(GITHUB_API_ROOT):
+        raise ValueError(f"Not a GitHub API URL: {url}")
+
+    headers = {"Accept": "application/vnd.github+json"}
+    token = settings.GITHUB_API_TOKEN
+    if token:
+        response = requests.get(
+            url,
+            timeout=GITHUB_API_TIMEOUT,
+            headers={**headers, "Authorization": f"Bearer {token}"},
+        )
+        if response.status_code != HTTPStatus.UNAUTHORIZED:
+            return response
+        logger.error(
+            "GitHub rejected GITHUB_API_TOKEN (expired, revoked or mistyped?), so "
+            f"retrying {url} without it. {describe_github_response(response)}"
+        )
+
+    return requests.get(url, timeout=GITHUB_API_TIMEOUT, headers=headers)
+
+
+def commit_date_cache_key(player_repo_url, sha):
+    return f"efp-commit-date:{get_repo_path(player_repo_url)}:{sha}"
+
+
 def get_commit_datetime(player_repo_url, sha):
     """Look up when a commit landed, via the GitHub API.
 
@@ -115,19 +189,27 @@ def get_commit_datetime(player_repo_url, sha):
     merged commit can carry a years-old author date. The committer date is when the
     code actually landed on the branch, which is what "how old is this version"
     means here.
+
+    A commit's date never changes, so successful lookups are cached with no expiry.
+    Without this, every save, build and state change on a study re-asks GitHub about
+    the same commit, and GitHub's limits on unauthenticated requests are low enough
+    for that to get production rate-limited. Failures are never cached, so a retry
+    always goes back to GitHub. With no shared cache backend configured, the cache is
+    per process: each process asks about a given commit once.
     """
+    cache_key = commit_date_cache_key(player_repo_url, sha)
+    cached_datetime = cache.get(cache_key)
+    if cached_datetime is not None:
+        return cached_datetime, None
+
     api_url = (
         f"https://api.github.com/repos/{get_repo_path(player_repo_url)}/commits/{sha}"
     )
 
     try:
-        response = requests.get(
-            api_url,
-            timeout=GITHUB_API_TIMEOUT,
-            headers={"Accept": "application/vnd.github+json"},
-        )
-    except requests.exceptions.RequestException:
-        logger.warning(f"Could not reach GitHub to check commit {sha}.")
+        response = github_api_get(api_url)
+    except requests.exceptions.RequestException as e:
+        logger.warning(f"Could not reach GitHub to check commit {sha}: {e!r}")
         return None, EFP_VERSION_UNVERIFIABLE
 
     # 404 is an unknown SHA, 422 a malformed one. Both mean "no such commit", which
@@ -137,17 +219,21 @@ def get_commit_datetime(player_repo_url, sha):
 
     if not response.ok:
         logger.warning(
-            f"GitHub returned {response.status_code} when checking commit {sha}."
+            f"GitHub returned {response.status_code} when checking commit {sha}. "
+            f"{describe_github_response(response)}"
         )
         return None, EFP_VERSION_UNVERIFIABLE
 
     try:
-        return datetime.fromisoformat(
+        commit_datetime = datetime.fromisoformat(
             response.json()["commit"]["committer"]["date"]
-        ), None
-    except (ValueError, KeyError, TypeError, requests.exceptions.JSONDecodeError):
-        logger.warning(f"Unexpected GitHub response when checking commit {sha}.")
+        )
+    except (ValueError, KeyError, TypeError, requests.exceptions.JSONDecodeError) as e:
+        logger.warning(f"Unexpected GitHub response when checking commit {sha}: {e!r}")
         return None, EFP_VERSION_UNVERIFIABLE
+
+    cache.set(cache_key, commit_datetime, timeout=None)
+    return commit_datetime, None
 
 
 def get_branch_head_sha(player_repo_url, branch):
@@ -167,25 +253,24 @@ def get_branch_head_sha(player_repo_url, branch):
     api_url = f"https://api.github.com/repos/{repo_path}/git/refs/heads/{branch}"
 
     try:
-        response = requests.get(
-            api_url,
-            timeout=GITHUB_API_TIMEOUT,
-            headers={"Accept": "application/vnd.github+json"},
-        )
-    except requests.exceptions.RequestException:
-        logger.warning(f"Could not reach GitHub to resolve branch {branch}.")
+        response = github_api_get(api_url)
+    except requests.exceptions.RequestException as e:
+        logger.warning(f"Could not reach GitHub to resolve branch {branch}: {e!r}")
         return None, EFP_LATEST_VERSION_UNRESOLVABLE
 
     if not response.ok:
         logger.warning(
-            f"GitHub returned {response.status_code} when resolving branch {branch}."
+            f"GitHub returned {response.status_code} when resolving branch {branch}. "
+            f"{describe_github_response(response)}"
         )
         return None, EFP_LATEST_VERSION_UNRESOLVABLE
 
     try:
         return response.json()["object"]["sha"], None
-    except (KeyError, TypeError, requests.exceptions.JSONDecodeError):
-        logger.warning(f"Unexpected GitHub response when resolving branch {branch}.")
+    except (KeyError, TypeError, requests.exceptions.JSONDecodeError) as e:
+        logger.warning(
+            f"Unexpected GitHub response when resolving branch {branch}: {e!r}"
+        )
         return None, EFP_LATEST_VERSION_UNRESOLVABLE
 
 
