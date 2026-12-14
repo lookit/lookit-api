@@ -570,3 +570,9 @@ AUTH_PASSWORD_VALIDATORS = [
 # https://docs.djangoproject.com/en/4.2/ref/settings/#std:setting-SESSION_COOKIE_HTTPONLY
 # Per the above documentation setting SESSION_COOKIE_HTTPONLY might break JavaScript.
 SESSION_COOKIE_HTTPONLY = True
+
+# Tallied status settlement (accounting spec P17). A response's is_tallied may change freely
+# for this many days after date_created; after that the nightly settle_due_responses job stamps
+# Response.tally_settled_at and the status is frozen. Changing this affects future settlements
+# only: a response that has already been stamped stays settled.
+ACCOUNTING_TALLY_SETTLEMENT_DAYS = 14
