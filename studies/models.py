@@ -12,6 +12,7 @@ from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.models import Group, Permission
 from django.contrib.postgres.fields import ArrayField
+from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models.signals import post_save, pre_delete, pre_save
@@ -1429,6 +1430,11 @@ class Response(models.Model):
     # studies.settlement.settle_due_responses; never unset.
     tally_settled_at = models.DateTimeField(null=True, blank=True, db_index=True)
 
+    SETTLED_OVERRIDE_ERROR = (
+        "The tallied status of this response has settled and can no longer be changed. "
+        "Responses settle {days} days after they are created."
+    )
+
     def __str__(self):
         return self.display_name
 
@@ -1684,11 +1690,68 @@ class Response(models.Model):
 
         return Video.objects.bulk_create(video_objects)
 
+    @property
+    def is_tally_settled(self) -> bool:
+        """Whether this instance was settled when it was loaded. For display only: it may be stale,
+        so anything that writes must check the DB (see _settled_state_in_db)."""
+        return self.tally_settled_at is not None
+
+    def _settled_state_in_db(self):
+        """Return the stored settlement state if this response is settled in the DB, else None.
+
+        Read from the DB rather than trusting this instance, because the nightly settlement
+        job may have stamped the row after this instance was loaded.
+        """
+        if self._state.adding or self.pk is None:
+            return None
+        return (
+            Response.objects.filter(pk=self.pk, tally_settled_at__isnull=False)
+            .values("tally_settled_at", "is_tallied", "is_tallied_researcher_override")
+            .first()
+        )
+
+    def _check_override_not_changed_after_settlement(self, settled):
+        if (
+            settled is not None
+            and self.is_tallied_researcher_override
+            != settled["is_tallied_researcher_override"]
+        ):
+            raise ValidationError(
+                {
+                    "is_tallied_researcher_override": self.SETTLED_OVERRIDE_ERROR.format(
+                        days=settings.ACCOUNTING_TALLY_SETTLEMENT_DAYS
+                    )
+                },
+                code="tally_settled",
+            )
+
+    def clean(self):
+        super().clean()
+        self._check_override_not_changed_after_settlement(self._settled_state_in_db())
+
     def save(self, *args, **kwargs):
-        """Override save to set eligibility value"""
+        """Override save to set eligibility value and protect settled tallied status."""
         if self._state.adding is True:
             # only set the eligibility value when the response is first being created, not when it is being updated later
             self.eligibility = get_eligibility_for_response(self.child, self.study)
+        else:
+            # Get settled state from DB in case the POST/PATCH data is stale
+            settled = self._settled_state_in_db()
+            if settled is not None:
+                update_fields = kwargs.get("update_fields")
+                # Check to see if this save will modify is_tallied_researcher_override,
+                # either because all fields will be written (.save() is called without update_fields)
+                # or because is_tallied_researcher_override was included in .save(update_fields=[...]).
+                if (
+                    update_fields is None
+                    or "is_tallied_researcher_override" in update_fields
+                ):
+                    self._check_override_not_changed_after_settlement(settled)
+                # A stale instance (loaded before the settlement job stamped the row) must
+                # not write the stamp or the frozen tally back to their old values.
+                # Explicitly set these fields to their values retrieved from the DB.
+                self.tally_settled_at = settled["tally_settled_at"]
+                self.is_tallied = settled["is_tallied"]
         super(Response, self).save(*args, **kwargs)
 
 
@@ -1999,12 +2062,21 @@ def update_is_tallied_on_response_save(sender, instance, update_fields, **kwargs
 
     Uses .update() instead of .save() to avoid re-triggering this signal.
     Skips recomputation if this save was itself only updating is_tallied.
+    Skips settled responses: their tallied status is frozen (accounting spec P17).
     """
     if update_fields is not None and update_fields == frozenset({"is_tallied"}):
         return
+    if instance.tally_settled_at is not None:
+        return
     new_value = instance.compute_is_tallied()
     if instance.is_tallied != new_value:
-        Response.objects.filter(pk=instance.pk).update(is_tallied=new_value)
+        # Filtering on tally_settled_at__isnull makes this a no-op if the settlement job
+        # stamped the row concurrently.
+        updated = Response.objects.filter(
+            pk=instance.pk, tally_settled_at__isnull=True
+        ).update(is_tallied=new_value)
+        if not updated:
+            return
         instance.is_tallied = new_value
         instance.study.check_and_pause_if_at_max_responses(send_researcher_email=True)
 

@@ -353,6 +353,9 @@ def cleanup_docker_containers():
 def settle_due_responses():
     """Nightly: settle the tallied status of every response whose window has closed (P17).
 
+    Only settles responses created on or after ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT, so it
+    settles nothing until the first of those responses reaches the end of its window.
+
     Must run before the accounting audit job each night; see the beat schedule in
     studies/migrations.
     """

@@ -12,7 +12,9 @@ https://docs.djangoproject.com/en/1.9/ref/settings/
 
 import os
 import tempfile
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from django.contrib.messages import constants as messages
 
@@ -577,3 +579,15 @@ SESSION_COOKIE_HTTPONLY = True
 # Response.tally_settled_at and the status is frozen. Changing this affects future settlements
 # only: a response that has already been stamped stays settled.
 ACCOUNTING_TALLY_SETTLEMENT_DAYS = 14
+
+# Only responses created at or after this moment ever settle; the tallied status of earlier
+# responses can always be changed. A date or datetime in ISO format, in TIME_ZONE unless it has
+# a UTC offset. Can be set to an earlier date to try settlement out in a staging or local
+# environment. Don't move it once responses have settled in production.
+ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT = datetime.fromisoformat(
+    os.environ.get("ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT") or "2027-01-01"
+)
+if ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT.tzinfo is None:
+    ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT = (
+        ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT.replace(tzinfo=ZoneInfo(TIME_ZONE))
+    )
