@@ -1273,7 +1273,10 @@ class StudyResponseSetResearcherFields(
         )
         setattr(response_obj, db_field, value)
         try:
-            response_obj.save()
+            # Write only the edited field, so that this doesn't overwrite changes made to the
+            # response since it was loaded (e.g. new exp_data, or the tally settling).
+            # date_modified is auto_now, but is only updated if it's included here.
+            response_obj.save(update_fields=[db_field, "date_modified"])
         except ValidationError as e:
             # e.g. changing the tallied status of a response whose tally has settled
             return JsonResponse(
