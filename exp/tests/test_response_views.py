@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone as django_timezone
 from django.utils.http import urlencode
 from django_dynamic_fixture import G
 
@@ -2071,6 +2072,41 @@ class ResponseViewResearcherUpdateFieldsTestCase(TestCase):
             "Invalid request: Invalid field is_tallied_researcher_override",
             resp.json()["error"],
         )
+
+    def test_is_tallied_on_settled_response_returns_400_not_500(self):
+        """Changing the tallied status of a settled response is refused with a readable error."""
+        self.client.force_login(self.study_admin)
+        url = reverse(
+            "exp:study-responses-researcher-update", kwargs={"pk": self.study.pk}
+        )
+        Response.objects.filter(pk=self.response.pk).update(
+            tally_settled_at=django_timezone.now()
+        )
+        data = {"responseId": self.response.id, "field": "is_tallied", "value": False}
+        resp = self.client.post(url, json.dumps(data), content_type="application/json")
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("has settled", resp.json()["error"])
+        self.assertIsNone(
+            Response.objects.get(pk=self.response.pk).is_tallied_researcher_override
+        )
+
+    def test_other_researcher_fields_still_editable_on_settled_response(self):
+        """Settlement freezes only the tallied status, not the other researcher fields."""
+        self.client.force_login(self.study_admin)
+        url = reverse(
+            "exp:study-responses-researcher-update", kwargs={"pk": self.study.pk}
+        )
+        Response.objects.filter(pk=self.response.pk).update(
+            tally_settled_at=django_timezone.now()
+        )
+        data = {
+            "responseId": self.response.id,
+            "field": "researcher_star",
+            "value": True,
+        }
+        resp = self.client.post(url, json.dumps(data), content_type="application/json")
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(Response.objects.get(pk=self.response.pk).researcher_star)
 
     @patch("studies.models.send_mail")
     def test_set_tallied_true_pauses_active_study_and_returns_reached_max_message(
