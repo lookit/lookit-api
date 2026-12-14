@@ -11,7 +11,11 @@ from typing import Dict, KeysView, List, NamedTuple, Set, Text, Union
 
 from django.contrib import messages
 from django.contrib.auth.mixins import UserPassesTestMixin
-from django.core.exceptions import ObjectDoesNotExist, SuspiciousOperation
+from django.core.exceptions import (
+    ObjectDoesNotExist,
+    SuspiciousOperation,
+    ValidationError,
+)
 from django.core.paginator import Paginator
 from django.db.models import Prefetch
 from django.http import (
@@ -1270,6 +1274,12 @@ class StudyResponseSetResearcherFields(
         setattr(response_obj, db_field, value)
         try:
             response_obj.save()
+        except ValidationError as e:
+            # e.g. changing the tallied status of a response whose tally has settled
+            return JsonResponse(
+                {"error": " ".join(e.messages)},
+                status=400,
+            )
         except Exception as e:
             logger.exception(
                 f"An error occurred while trying to save researcher-editable response field: {e}"
