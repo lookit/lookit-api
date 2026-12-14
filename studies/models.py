@@ -1526,7 +1526,13 @@ class Response(models.Model):
         - completed is True
         - completed_consent_frame is True
         - the most recent consent ruling is not "rejected"
+
+        A settled response (tally_settled_at set) is never recomputed: the stored
+        is_tallied is returned unchanged.
         """
+        if self.tally_settled_at is not None:
+            return self.is_tallied
+
         if self.is_preview:
             return False
 
