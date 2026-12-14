@@ -349,6 +349,25 @@ def cleanup_docker_containers():
     docker_client.containers.prune()
 
 
+@app.task
+def settle_due_responses():
+    """Nightly: settle the tallied status of every response whose window has closed (P17).
+
+    Must run before the accounting audit job each night; see the beat schedule in
+    studies/migrations.
+    """
+    # Imported here because studies.models imports this module.
+    from studies.settlement import settle_due_responses as _settle_due_responses
+
+    result = _settle_due_responses()
+    return {
+        "settled": result.settled,
+        "settled_tallied": result.settled_tallied,
+        "settled_untallied": result.settled_untallied,
+        "corrected": result.corrected,
+    }
+
+
 @app.task(bind=True, max_retries=10, retry_backoff=10)
 def build_zipfile_of_videos(
     self, filename, study_uuid, match, requesting_user_uuid, consent_only=False
