@@ -2014,11 +2014,29 @@ def update_is_tallied_on_consent_ruling_save(sender, instance, **kwargs):
     """Recompute is_tallied for the related Response when a ConsentRuling is saved.
 
     Use .update() instead of .save() when setting Response is_tallied to avoid triggering the Response post-save signals.
+
+    A ruling on a SETTLED response is deliberately ignored here. This is not a bug.
+    The ConsentRuling itself is still saved, because it is a real fact about the session
+    and belongs in the consent history, but once the settlement window has closed
+    (settings.ACCOUNTING_TALLY_SETTLEMENT_DAYS after date_created) the tallied status is
+    frozen (accounting spec P17). Letting a late ruling move is_tallied would silently
+    change counts and charges that have already been reported; after settlement, a
+    mistake is corrected explicitly by site staff, not by flipping is_tallied.
     """
     response = instance.response
+    if response.tally_settled_at is not None:
+        # Settled: the ruling is recorded but does not move the tally. See docstring.
+        return
     old_value = response.is_tallied
     new_value = response.compute_is_tallied()
-    Response.objects.filter(pk=response.pk).update(is_tallied=new_value)
+    # The instance may be stale: the settlement job may have stamped the row since it was
+    # loaded. Filtering on tally_settled_at__isnull makes the update a no-op in that case,
+    # for the same reason as the early return above.
+    updated = Response.objects.filter(
+        pk=response.pk, tally_settled_at__isnull=True
+    ).update(is_tallied=new_value)
+    if not updated:
+        return
     response.is_tallied = new_value
     if old_value != new_value:
         response.study.check_and_pause_if_at_max_responses(send_researcher_email=True)
