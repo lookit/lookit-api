@@ -531,6 +531,7 @@ CELERY_TASK_ROUTES = {
     "studies.tasks.build_framedata_dict": {"queue": "builds"},
     "studies.tasks.delete_video_from_cloud": {"queue": "cleanup"},
     "studies.tasks.cleanup*": {"queue": "cleanup"},
+    "studies.tasks.settle_due_responses": {"queue": "cleanup"},
     "studies.helpers.send_mail": {"queue": "email"},
     "studies.tasks.send_announcement_emails": {"queue": "email"},
 }
