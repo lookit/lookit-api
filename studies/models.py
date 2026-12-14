@@ -1422,6 +1422,12 @@ class Response(models.Model):
     is_tallied_researcher_override = models.BooleanField(
         null=True, blank=True, default=None
     )
+    # When the tally settlement window closed for this response (accounting spec P17).
+    # Null means the response is still inside its window and is_tallied is recomputed as
+    # usual. Once set, is_tallied is frozen, is_tallied_researcher_override can no longer
+    # be changed and consent rulings no longer move the tally. Stamped by
+    # studies.settlement.settle_due_responses; never unset.
+    tally_settled_at = models.DateTimeField(null=True, blank=True, db_index=True)
 
     def __str__(self):
         return self.display_name

@@ -64,11 +64,29 @@ class ResponseAdmin(GuardedModelAdmin):
         "withdrawn",
         "is_preview",
         "eligibility",
+        "is_tallied",
+        "is_tallied_researcher_override",
+        "effective_tallied_status",
+        "tally_settled_at",
     )
     raw_id_fields = ("child", "demographic_snapshot")
+    # The tallied status is never edited by hand here: is_tallied is computed by the system,
+    # the override belongs to researchers (set on their responses page), and tally_settled_at
+    # is stamped only by the settlement job (studies.settlement).
+    readonly_fields = (
+        "is_tallied",
+        "is_tallied_researcher_override",
+        "effective_tallied_status",
+        "tally_settled_at",
+    )
     empty_value_display = "None"
     list_filter = ("study",)
     date_hierarchy = "date_created"
+
+    @admin.display(description="Effective is tallied", boolean=True)
+    def effective_tallied_status(self, obj):
+        """The status used for counts: the researcher override if set, else is_tallied."""
+        return obj.effective_is_tallied
 
 
 @admin.register(Feedback)
