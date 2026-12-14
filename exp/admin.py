@@ -32,6 +32,15 @@ class StudyAdmin(GuardedModelAdmin):
         "admin_group",
     )
 
+    def get_readonly_fields(self, request, obj=None):
+        # The study type is fixed once a study exists, as on the researcher-facing edit form
+        # (StudyEditForm). Changing it in the admin left existing responses with a different
+        # type than their study, which broke tally calculations.
+        readonly = super().get_readonly_fields(request, obj)
+        if obj is not None:
+            readonly = (*readonly, "study_type")
+        return readonly
+
 
 @admin.register(Lab)
 class LabAdmin(GrantLotsToLabsMixin, GuardedModelAdmin):
