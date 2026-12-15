@@ -313,7 +313,9 @@
                             {% endfor %}
                         </tbody>
                     </table>
-                    {% if can_edit_feedback and not response.response__is_preview %}
+                    {% if response.response__is_preview %}
+                        <p class="text-muted text-center mb-0">Preview responses aren't tallied.</p>
+                    {% elif can_edit_feedback %}
                     <div class="d-flex justify-content-evenly">
                         <button class="{{ btn_primary_classes }}"
                                 data-bs-toggle="modal"
