@@ -1,13 +1,22 @@
 from django.db import migrations
 
 # Nightly settlement of tallied status (accounting spec P17, §8).
-# 1am is earlier than every other nightly job. It must stay earlier than the accounting
-# audit_response_charges job when that is added, so the audit never re-syncs a response
-# that is about to settle.
+# Runs at 1am Eastern. When the accounting audit_response_charges job is added, it must be
+# scheduled after this job each night, so the audit never re-syncs a response that is about
+# to settle. The other nightly jobs don't depend on this one, so their times don't matter here.
+# The time zone must be set explicitly: a crontab's time zone defaults to CELERY_TIMEZONE, which
+# isn't set, so it would otherwise be UTC (1am UTC is 8 or 9pm Eastern). It must match
+# settings.TIME_ZONE and studies.settlement.SETTLEMENT_RUN_HOUR, which are used to tell
+# researchers when a response will settle.
 # Use a unique time entry so that it can be deleted by the reverse migration
 # without affecting other tasks.
 ONE_AM_CRONTAB_SCHEDULE = dict(
-    minute="0", hour="1", day_of_week="*", day_of_month="*", month_of_year="*"
+    minute="0",
+    hour="1",
+    day_of_week="*",
+    day_of_month="*",
+    month_of_year="*",
+    timezone="America/New_York",
 )
 SETTLEMENT_PERIODIC_TASK = dict(
     name="Nightly tally settlement",
@@ -37,6 +46,8 @@ def remove_scheduled_job(apps, schema_editor):
 class Migration(migrations.Migration):
     dependencies = [
         ("studies", "0110_response_tally_settled_at"),
-        ("django_celery_beat", "0001_initial"),
+        # The first migration whose CrontabSchedule has the timezone field (added in 0006) with
+        # its current definition.
+        ("django_celery_beat", "0016_alter_crontabschedule_timezone"),
     ]
     operations = [migrations.RunPython(create_scheduled_job, remove_scheduled_job)]
