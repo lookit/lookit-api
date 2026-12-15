@@ -57,9 +57,9 @@
                 <div class="col-auto mb-0">
                     {% if n_responses %}
                         {% if  study.study_type.is_external %}
-                            {% include "studies/responses/_study_response_count_external_card.html" with fullheight=False tallied=study.max_responses %}
+                            {% include "studies/responses/_study_response_count_external_card.html" with fullheight=False %}
                         {% else %}
-                            {% include "studies/responses/_study_response_count_internal_card.html" with fullheight=False tallied=study.max_responses %}
+                            {% include "studies/responses/_study_response_count_internal_card.html" with fullheight=False %}
                         {% endif %}
                         <p>
                             {% if can_view_regular_responses and not can_view_preview_responses %}

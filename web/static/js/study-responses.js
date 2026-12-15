@@ -1,4 +1,3 @@
-const hasMaxResponses = document.getElementById('tallyConfirmModal') !== null;
 const isExternal = document.getElementById('filter-exit-status') === null;
 
 $(".selectable-response").first().addClass('selected');
@@ -27,18 +26,16 @@ $('.selectable-response').click(function () {
 });
 
 // Scroll to the response-status-container when clicking the tally status cell (first column)
-if (hasMaxResponses) {
-    $('#individualResponsesTable').on('click', 'tbody tr td:first-child', function () {
-        const row = $(this).closest('tr');
-        const index = extractIdNumber(row[0].id);
-        const container = document.getElementById(`response-status-container-${index}`);
-        if (container) {
-            container.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }
-    });
-}
+$('#individualResponsesTable').on('click', 'tbody tr td:first-child', function () {
+    const row = $(this).closest('tr');
+    const index = extractIdNumber(row[0].id);
+    const container = document.getElementById(`response-status-container-${index}`);
+    if (container) {
+        container.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+});
 
-if (hasMaxResponses) document.getElementById('tallyConfirmModal').addEventListener('show.bs.modal', function (event) {
+document.getElementById('tallyConfirmModal').addEventListener('show.bs.modal', function (event) {
     const button = event.relatedTarget;
     const responseId = button.dataset.responseId;
     const responseIndex = button.dataset.responseIndex;
@@ -68,7 +65,7 @@ if (hasMaxResponses) document.getElementById('tallyConfirmModal').addEventListen
     updateBtn.dataset.pendingValue = newValue;
 });
 
-if (hasMaxResponses) document.getElementById('tallyConfirmModalUpdateBtn').addEventListener('click', function () {
+document.getElementById('tallyConfirmModalUpdateBtn').addEventListener('click', function () {
     const responseId = this.dataset.pendingResponseId;
     const responseIndex = this.dataset.pendingResponseIndex;
     const newValue = this.dataset.pendingValue === 'true';
