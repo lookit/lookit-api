@@ -138,4 +138,4 @@ GOOGLE_TAG_MANAGER_ID=
 # responses can always be changed. A date or datetime in ISO format, in TIME_ZONE unless it has
 # a UTC offset. Can be set to an earlier date to try settlement out in a staging or local
 # environment. Don't move it once responses have settled in production.
-# ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT = "2027-01-01"
+# ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT=2027-01-01
