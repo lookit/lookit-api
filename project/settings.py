@@ -12,7 +12,9 @@ https://docs.djangoproject.com/en/1.9/ref/settings/
 
 import os
 import tempfile
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from django.contrib.messages import constants as messages
 
@@ -531,6 +533,7 @@ CELERY_TASK_ROUTES = {
     "studies.tasks.build_framedata_dict": {"queue": "builds"},
     "studies.tasks.delete_video_from_cloud": {"queue": "cleanup"},
     "studies.tasks.cleanup*": {"queue": "cleanup"},
+    "studies.tasks.settle_due_responses": {"queue": "cleanup"},
     "studies.helpers.send_mail": {"queue": "email"},
     "studies.tasks.send_announcement_emails": {"queue": "email"},
 }
@@ -570,3 +573,21 @@ AUTH_PASSWORD_VALIDATORS = [
 # https://docs.djangoproject.com/en/4.2/ref/settings/#std:setting-SESSION_COOKIE_HTTPONLY
 # Per the above documentation setting SESSION_COOKIE_HTTPONLY might break JavaScript.
 SESSION_COOKIE_HTTPONLY = True
+
+# Tallied status settlement (accounting spec P17). A response's is_tallied may change freely
+# for this many days after date_created; after that the nightly settle_due_responses job stamps
+# Response.tally_settled_at and the status is frozen. Changing this affects future settlements
+# only: a response that has already been stamped stays settled.
+ACCOUNTING_TALLY_SETTLEMENT_DAYS = 14
+
+# Only responses created at or after this moment ever settle; the tallied status of earlier
+# responses can always be changed. A date or datetime in ISO format, in TIME_ZONE unless it has
+# a UTC offset. Can be set to an earlier date to try settlement out in a staging or local
+# environment. Don't move it once responses have settled in production.
+ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT = datetime.fromisoformat(
+    os.environ.get("ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT") or "2027-01-01"
+)
+if ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT.tzinfo is None:
+    ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT = (
+        ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT.replace(tzinfo=ZoneInfo(TIME_ZONE))
+    )

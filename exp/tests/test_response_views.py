@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone as django_timezone
 from django.utils.http import urlencode
 from django_dynamic_fixture import G
 
@@ -2071,6 +2072,85 @@ class ResponseViewResearcherUpdateFieldsTestCase(TestCase):
             "Invalid request: Invalid field is_tallied_researcher_override",
             resp.json()["error"],
         )
+
+    def test_is_tallied_on_settled_response_returns_400_not_500(self):
+        """Changing the tallied status of a settled response is refused with a readable error."""
+        self.client.force_login(self.study_admin)
+        url = reverse(
+            "exp:study-responses-researcher-update", kwargs={"pk": self.study.pk}
+        )
+        Response.objects.filter(pk=self.response.pk).update(
+            tally_settled_at=django_timezone.now()
+        )
+        data = {"responseId": self.response.id, "field": "is_tallied", "value": False}
+        resp = self.client.post(url, json.dumps(data), content_type="application/json")
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("has settled", resp.json()["error"])
+        self.assertIsNone(
+            Response.objects.get(pk=self.response.pk).is_tallied_researcher_override
+        )
+
+    def test_other_researcher_fields_still_editable_on_settled_response(self):
+        """Settlement freezes only the tallied status, not the other researcher fields."""
+        self.client.force_login(self.study_admin)
+        url = reverse(
+            "exp:study-responses-researcher-update", kwargs={"pk": self.study.pk}
+        )
+        Response.objects.filter(pk=self.response.pk).update(
+            tally_settled_at=django_timezone.now()
+        )
+        data = {
+            "responseId": self.response.id,
+            "field": "researcher_star",
+            "value": True,
+        }
+        resp = self.client.post(url, json.dumps(data), content_type="application/json")
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(Response.objects.get(pk=self.response.pk).researcher_star)
+
+    def test_update_does_not_overwrite_changes_made_since_response_was_loaded(self):
+        """Editing one field leaves alone any other fields that changed in the DB after the view
+        loaded the response, including the settled tallied status."""
+        self.client.force_login(self.study_admin)
+        url = reverse(
+            "exp:study-responses-researcher-update", kwargs={"pk": self.study.pk}
+        )
+        before = Response.objects.get(pk=self.response.pk)
+        settled_at = django_timezone.now()
+        new_exp_data = {"0-new-frame": {"answer": "saved during the edit"}}
+        original_check = Response._settled_state_in_db
+
+        def check_then_change_row(response):
+            # Change the row right after save() has checked whether the response is settled.
+            settled = original_check(response)
+            Response.objects.filter(pk=response.pk).update(
+                tally_settled_at=settled_at,
+                is_tallied=not before.is_tallied,
+                exp_data=new_exp_data,
+            )
+            return settled
+
+        data = {
+            "responseId": self.response.id,
+            "field": "researcher_star",
+            "value": True,
+        }
+        with patch.object(
+            Response, "_settled_state_in_db", autospec=True
+        ) as mock_check:
+            mock_check.side_effect = check_then_change_row
+            resp = self.client.post(
+                url, json.dumps(data), content_type="application/json"
+            )
+        self.assertEqual(resp.status_code, 200)
+        mock_check.assert_called_once()
+
+        updated = Response.objects.get(pk=self.response.pk)
+        self.assertTrue(updated.researcher_star)
+        self.assertGreater(updated.date_modified, before.date_modified)
+        self.assertEqual(updated.tally_settled_at, settled_at)
+        self.assertEqual(updated.is_tallied, not before.is_tallied)
+        self.assertEqual(updated.exp_data, new_exp_data)
 
     @patch("studies.models.send_mail")
     def test_set_tallied_true_pauses_active_study_and_returns_reached_max_message(
