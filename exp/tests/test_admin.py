@@ -86,3 +86,53 @@ class ResponseAdminTallyFieldsTestCase(TestCase):
                 page = self.client.get(url)
                 self.assertEqual(page.status_code, 200)
                 self.assertContains(page, "Effective is tallied")
+
+
+class ResponseAdminSearchTestCase(TestCase):
+    """Staff can find responses by ID, UUID, child UUID, study UUID or study name."""
+
+    def setUp(self):
+        superuser = G(User, is_active=True, is_superuser=True, is_staff=True)
+        # The admin site requires two-factor authentication
+        GoogleAuthenticatorTOTP.objects.create(user=superuser, activated=True)
+        self.client.force_login(superuser)
+        session = self.client.session
+        session[TWO_FACTOR_AUTH_SESSION_KEY] = True
+        session.save()
+
+        study_type = StudyType.get_external()
+        self.study = G(Study, lab=G(Lab), study_type=study_type, name="Word learning")
+        other_study = G(Study, lab=G(Lab), study_type=study_type, name="Color game")
+        self.child = G(Child, user=G(User))
+        self.response = Response.objects.create(
+            study=self.study, child=self.child, study_type=study_type
+        )
+        self.other_response = Response.objects.create(
+            study=other_study, child=G(Child, user=G(User)), study_type=study_type
+        )
+
+    def search(self, term):
+        page = self.client.get(
+            reverse("admin:studies_response_changelist"), {"q": term}
+        )
+        self.assertEqual(page.status_code, 200)
+        return set(page.context["cl"].result_list)
+
+    def test_search_finds_the_matching_response(self):
+        for term in (
+            str(self.response.pk),
+            str(self.response.uuid),
+            str(self.child.uuid),
+            str(self.study.uuid),
+            "word learn",
+        ):
+            with self.subTest(term=term):
+                self.assertEqual(self.search(term), {self.response})
+
+    def test_ids_must_match_exactly(self):
+        # Part of a UUID doesn't match, and an ID doesn't match longer IDs containing it
+        self.assertEqual(self.search(str(self.response.uuid)[:8]), set())
+        self.assertNotIn(self.response, self.search(f"{self.response.pk}0"))
+
+    def test_search_with_no_matches(self):
+        self.assertEqual(self.search("no such study"), set())

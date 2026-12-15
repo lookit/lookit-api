@@ -82,6 +82,10 @@ class ResponseAdmin(GuardedModelAdmin):
     empty_value_display = "None"
     list_filter = ("study",)
     date_hierarchy = "date_created"
+    # IDs are matched exactly ("=") so searches can use the indexes on this large table.
+    # Django skips an exact-match field when the search term isn't a valid value for it
+    # (e.g. a study name isn't a valid ID or UUID).
+    search_fields = ("=id", "=uuid", "=child__uuid", "=study__uuid", "study__name")
 
     @admin.display(description="Effective is tallied", boolean=True)
     def effective_tallied_status(self, obj):
