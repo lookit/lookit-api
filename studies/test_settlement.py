@@ -4,6 +4,7 @@ from datetime import date, datetime, timedelta
 from io import StringIO
 from zoneinfo import ZoneInfo
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.management import CommandError, call_command
 from django.test import TestCase, override_settings
@@ -22,6 +23,7 @@ from studies.models import (
     StudyType,
 )
 from studies.settlement import (
+    SETTLEMENT_RUN_HOUR,
     can_settle,
     expected_settlement_time,
     settle_due_responses,
@@ -412,8 +414,11 @@ class TallySettlementTestCase(TestCase):
     def test_nightly_beat_schedule_is_registered(self):
         task = PeriodicTask.objects.get(task="studies.tasks.settle_due_responses")
         self.assertTrue(task.enabled)
-        self.assertEqual(task.crontab.hour, "1")
         self.assertEqual(task.crontab.minute, "0")
+        # The run time shown to researchers (studies.settlement.next_settlement_run) assumes
+        # the job runs at SETTLEMENT_RUN_HOUR in TIME_ZONE, not the crontab default of UTC.
+        self.assertEqual(task.crontab.hour, str(SETTLEMENT_RUN_HOUR))
+        self.assertEqual(str(task.crontab.timezone), settings.TIME_ZONE)
 
     # --- the start date ---
 
