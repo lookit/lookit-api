@@ -1,7 +1,9 @@
+from django.db import transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django_filters import rest_framework as filters
 from rest_framework import mixins
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.filters import OrderingFilter
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response as DRFResponse
@@ -31,6 +33,7 @@ from studies.serializers import (
     StudySerializer,
     VideoSerializer,
 )
+from web.middleware import participation_blocked
 
 CONVERSION_TYPES = {
     "child": Child,
@@ -306,6 +309,21 @@ class ResponseViewSet(ConvertUuidToIdMixin, views.ModelViewSet):
     filter_backends = (filters.DjangoFilterBackend,)
     http_method_names = ["get", "post", "put", "patch", "head", "options"]
     permission_classes = [IsAuthenticated, ResponsePermissions]
+
+    def create(self, request, *args, **kwargs):
+        # Check for participation blocks here, before EFP creates the response.
+        # Participation should already be blocked at the study page, but checking
+        # here also covers earlier page loads, IP switching, or posting to the
+        # endpoint directly.
+        if participation_blocked(request):
+            response = self.handle_exception(PermissionDenied())
+            # If we don't handle the error then the request's transaction
+            # will roll back, which would undo the record of this block.
+            # This is safe because nothing else is being written to the DB.
+            if transaction.get_connection().in_atomic_block:
+                transaction.set_rollback(False)
+            return response
+        return super().create(request, *args, **kwargs)
 
     def get_serializer_class(self):
         """Return a different serializer for create views"""
