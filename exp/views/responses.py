@@ -47,8 +47,8 @@ from exp.views.mixins import (
     StudyLookupMixin,
 )
 from exp.views.responses_data import DEMOGRAPHIC_COLUMNS, RESPONSE_COLUMNS
-from studies.helpers import get_absolute_url
-from studies.models import Feedback, Response, Study, Video
+from studies.helpers import ResponseEligibility, get_absolute_url
+from studies.models import REJECTED, Feedback, Response, Study, Video
 from studies.permissions import StudyPermission
 from studies.queries import (
     get_consent_statistics,
@@ -841,6 +841,48 @@ class DemographicDownloadMixin(CanViewStudyResponsesMixin, MultipleObjectMixin):
         )
 
 
+def consent_ruling_tally_note(response, override):
+    """How a new consent ruling would affect an unsettled response's tallied status.
+
+    Mirrors Response.compute_is_tallied for internal studies (the only ones with a consent
+    manager). Every response listed in this view has completed the consent frame.
+    Returns a key for the note shown in the consent manager, or None.
+    """
+    if response["is_tallied"]:
+        return "override_tallied" if override is not None else "reject_untallies"
+    if override is not None:
+        return "override_untallied"
+    if not response["completed"]:
+        return "incomplete"
+    eligibility = response["eligibility"]
+    if eligibility and ResponseEligibility.ELIGIBLE not in eligibility:
+        return "ineligible"
+    if response["current_ruling"] == REJECTED:
+        return "accept_tallies"
+    return None
+
+
+def tally_if_accepted(response):
+    """The tallied status a response would have with an accepted or pending consent ruling.
+
+    For the consent manager's Session Data, where the current status alone is misleading for
+    rejected consents. Mirrors Response.compute_is_tallied for internal studies without the
+    rejection check. Expects the effective (override-aware) is_tallied, as set up in
+    StudyResponsesConsentManager. Returns whether it would be tallied, and why it can't change
+    (None if it depends on the response itself).
+    """
+    if response["is_preview"]:
+        return {"tallied": False, "reason": "preview"}
+    if response["tally_overridden"]:
+        return {"tallied": response["is_tallied"], "reason": "researcher override"}
+    if response["tally_settled"]:
+        # Frozen by settlement, so a consent ruling can't change it
+        return {"tallied": response["is_tallied"], "reason": None}
+    eligibility = response["eligibility"]
+    eligible = not eligibility or ResponseEligibility.ELIGIBLE in eligibility
+    return {"tallied": bool(response["completed"] and eligible), "reason": None}
+
+
 class StudyResponsesList(CanViewStudyResponsesMixin, generic.ListView):
     """
     View to display a list of study responses.
@@ -1343,6 +1385,17 @@ class StudyResponsesConsentManager(
         paginator = Paginator(responses, RESPONSE_PAGE_SIZE)
         for page_num in paginator.page_range:
             page_of_responses = paginator.page(page_num)
+            # "withdrawn" is a Response model property that's read from the exit frame in exp_data, not a database
+            # column, so .values() can't return it. Get it from the Response objects instead, in one query
+            # per page.
+            withdrawn_by_id = {
+                r.id: r.withdrawn
+                for r in Response.objects.filter(
+                    id__in=[response["id"] for response in page_of_responses]
+                )
+                .select_related("study_type")
+                .only("id", "exp_data", "study_type")
+            }
             # two jobs - generate statistics and populate k/v store.
             for response in page_of_responses:
                 response_json = response_key_value_store[str(response["uuid"])] = {}
@@ -1350,15 +1403,38 @@ class StudyResponsesConsentManager(
                 response["uuid"] = str(response.pop("uuid"))
                 response_json["videos"] = response.pop("videos")
 
+                # Tallied status for non-preview responses. A researcher override takes
+                # precedence over the system's tallied status, and isn't changed by a consent
+                # ruling. Neither is a settled status, so settled responses get no note.
+                override = response.pop("is_tallied_researcher_override")
+                # Need to use 'is not None' to detect the presence/abscence of a researcher override,
+                # because False is a valid value (meaning 'mark as untallied')
+                response["tally_overridden"] = override is not None
+                # If an override is set, replace is_tallied with that value
+                if override is not None:
+                    response["is_tallied"] = override
+                response["tally_settled"] = response.pop("tally_settled_at") is not None
+                if not (response["is_preview"] or response["tally_settled"]):
+                    # If it's still possible to change the tally status, then add a note
+                    # about how it might be affected by the consent ruling
+                    response["tally_note"] = consent_ruling_tally_note(
+                        response, override
+                    )
+
                 response_json["details"] = {
                     "general": {
+                        "tally_if_accepted": tally_if_accepted(response),
+                        "id": response["id"],
                         "uuid": response["uuid"],
+                        "date_created": str(response["date_created"]),
+                        "completed": response.pop("completed"),
+                        "eligibility": response.get("eligibility") or [],
+                        "withdrawn": withdrawn_by_id[response["id"]],
+                        "is_preview": response["is_preview"],
+                        "sequence": json.dumps(response.pop("sequence")),
                         "global_event_timings": json.dumps(
                             response.pop("global_event_timings")
                         ),
-                        "sequence": json.dumps(response.pop("sequence")),
-                        "completed": json.dumps(response.pop("completed")),
-                        "date_created": str(response["date_created"]),
                     },
                     "participant": {
                         "hashed_id": hash_participant_id(response),
