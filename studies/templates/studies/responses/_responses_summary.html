@@ -19,7 +19,7 @@
 <div class="row mb-3">
     <div class="col">
         <p>
-            This table shows total number of tallied and untallied responses for this study (all preview responses are ignored). {% if not is_external %}The total number of tallied responses includes those with either approved or pending consent judgments. {% endif %}The tallied response count is used to determine if your study has met/exceeded the study's response limit.
+            This table shows total number of tallied and untallied responses for this study (all preview responses are ignored). {% if not is_external %}The total number of tallied responses includes those with either approved or pending consent judgments. {% endif %}If you've set a response limit for your study, the tallied response count is used to determine whether it has been reached.
         </p>
         <p>
             Because this is an {% if is_external %}external{% else %}internal{% endif %} study, a response is automatically categorized as tallied when:

@@ -27,8 +27,7 @@ $(document).ready(function () {
         $commentsHiddenInput = $consentRulingForm.find("input[name='comments']"),
         $resetChoicesButton = $consentRulingForm.find("#reset-choices"),
         $responseDataSection = $("#response-info-container"),
-        $generalHeader = $responseDataSection.find("table#general thead tr"),
-        $generalRow = $responseDataSection.find("table#general tbody tr"),
+        $generalCells = $responseDataSection.find("table#general td[data-field]"),
         $participantRow = $responseDataSection.find("table#participant tbody tr"),
         $childRow = $responseDataSection.find("table#child tbody tr");
 
@@ -173,13 +172,42 @@ $(document).ready(function () {
     function updateResponseDataSection(responseData) {
         let details = responseData["details"];
 
-        $generalHeader.empty();
-        $generalRow.empty();
-        $generalHeader.append(Array.from(Object.keys(details["general"]), val => $(`<th>${val.split('_').map((s) => s.charAt(0).toUpperCase() + s.substring(1)).join(' ')}</th>`)));
-        $generalRow.append(Array.from(Object.values(details["general"]), val => $(`<td>${val}</td>`)));
+        // Each response field has its own cell. The pass/fail fields are colored to match the
+        // Response Tallied Status box on the Individual Responses page.
+        const general = details["general"],
+            eligibility = general["eligibility"],
+            tally = general["tally_if_accepted"],
+            passes = {
+                completed: general["completed"] === true,
+                eligibility: !eligibility.some((el) => el.includes("_")),
+                withdrawn: general["withdrawn"] !== true,
+                is_preview: general["is_preview"] !== true,
+            };
+        if (tally) {
+            passes.tally_if_accepted = tally["tallied"];
+        }
+        $generalCells.each(function () {
+            const $cell = $(this),
+                field = $cell.data("field");
+            let value = general[field];
+            if (field === "tally_if_accepted") {
+                value = (tally["tallied"] ? "Tallied" : "Not tallied") +
+                    (tally["reason"] ? ` (${tally["reason"]})` : "");
+            } else if (field === "eligibility") {
+                value = eligibility.length ? eligibility.join(", ") : "Eligible";
+            } else if (typeof value === "boolean") {
+                value = value ? "True" : "False";
+            }
+            $cell.text(value);
+            if (field in passes) {
+                $cell.toggleClass("list-group-item-success", passes[field]);
+                $cell.toggleClass("list-group-item-danger", !passes[field]);
+            }
+        });
 
         $participantRow.empty();
         $participantRow.append(Array.from(Object.values(details["participant"]), val => $(`<td>${val}</td>`)));
+        $participantRow.append($("<td></td>"));  // Keeps the six-column grid shared with the child table.
 
         $childRow.empty();
         $childRow.append(Array.from(Object.values(details["child"]), val => $(`<td>${val}</td>`)));

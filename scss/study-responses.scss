@@ -63,6 +63,26 @@ input.tallied-checkbox:disabled + span .icon-tallied-xmark {
     cursor: not-allowed;
 }
 
+// DataTables right-aligns columns it detects as numbers or dates (Response ID, Date),
+// which left wide gaps next to the left-aligned columns. Left-align everything.
+#individualResponsesTable th,
+#individualResponsesTable td {
+    text-align: left;
+}
+
+// Consent Manager: tallied status of each response in the list
+.consent-tally-status .icon-tallied-check,
+.consent-tally-status .icon-tallied-xmark {
+    height: 1em;
+    width: 1em;
+    vertical-align: -2px;
+}
+
+#list-of-responses .response-option.active .icon-tallied-check,
+#list-of-responses .response-option.active .icon-tallied-xmark {
+    filter: brightness(1.5);
+}
+
 tr.selected input.tallied-checkbox:checked + span .icon-tallied-check,
 tr.selected input.tallied-checkbox:not(:checked) + span .icon-tallied-xmark {
     filter: brightness(1.5);
@@ -107,4 +127,35 @@ div.response-status-container {
     border-radius: inherit;
     pointer-events: none;
     animation: cardHighlightBg 1.2s ease;
+}
+
+// Consent Manager "Session Data": the three tables share one column grid so the columns line up.
+// Narrow screens scroll the tables sideways rather than squeezing the columns.
+#response-info-container .session-data-tables {
+    overflow-x: auto;
+}
+
+#response-info-container .session-data-table {
+    min-width: 60rem;
+    table-layout: fixed;
+
+    .session-data-col-id {
+        width: 7rem;
+    }
+
+    .session-data-col-uuid {
+        width: 22rem;
+    }
+
+    td {
+        overflow-wrap: break-word;
+
+        // Same green/red as the Response Tallied Status box. The table's own cell background
+        // otherwise covers the list-group background, so set it the way Bootstrap derives it.
+        @each $state in success, danger {
+            &.list-group-item-#{$state} {
+                background-color: shift-color(map-get($theme-colors, $state), $list-group-item-bg-scale);
+            }
+        }
+    }
 }

@@ -1,13 +1,11 @@
 {% load exp_extras %}
 <ul class="nav nav-tabs mt-2">
-    {% if study.max_responses %}
-        <li class="nav-item">
-            <a href="{% url 'exp:study-responses-count-summary' study.id %}"
-            {% if active == 'summary' %} class="nav-link active" {% else %} class="nav-link" {% endif %}>
-                Response <span class="d-none d-md-inline">Count</span> Summary
-            </a>
-        </li>
-    {% endif %}
+    <li class="nav-item">
+        <a href="{% url 'exp:study-responses-count-summary' study.id %}"
+           {% if active == 'summary' %} class="nav-link active" {% else %} class="nav-link" {% endif %}>
+            Response <span class="d-none d-md-inline">Count</span> Summary
+        </a>
+    </li>
     <li class="nav-item">
         <a href="{% url 'exp:study-responses-list' study.id %}"
            {% if active == 'individual' %} class="nav-link active" {% else %} class="nav-link" {% endif %}>
