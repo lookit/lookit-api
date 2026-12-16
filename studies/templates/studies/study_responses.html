@@ -116,13 +116,22 @@
                                         </td>
                                         <td class="child-id-cell">{{ response.child_id_slug }}</td>
                                         <td>{{ response.response__id }}</td>
-                                        <td>
-                                            {# "This turns off the converstion from UTC to the project TIME_ZONE (America/NY). #}
-                                            {% localtime off %}
-                                                {{ response.response__date_created|date:"n/j/Y g:i A"|default:"N/A" }}
-                                            {% endlocaltime %}
-                                        </td>
-                                        <td>{{ response.response__date_created|timesince|linebreak_on_comma }}</td>
+                                        {# Sort on the timestamp: the displayed date has no seconds and doesn't sort as text #}
+                                        {# This turns off the conversion from UTC to the project TIME_ZONE (America/NY). #}
+                                        {% localtime off %}
+                                            {# data-filter keeps the date on one line for the date range filter #}
+                                            <td data-sort="{{ response.response__date_created|date:'U' }}"
+                                                data-filter="{{ response.response__date_created|date:'n/j/Y g:i A'|default:'N/A' }}">
+                                                {% if response.response__date_created %}
+                                                    <div>{{ response.response__date_created|date:"n/j/Y" }}</div>
+                                                    <div>{{ response.response__date_created|date:"g:i A" }}</div>
+                                                {% else %}
+                                                    N/A
+                                                {% endif %}
+                                            </td>
+                                        {% endlocaltime %}
+                                        {# Less time elapsed = more recent, so sort on the negated timestamp #}
+                                        <td data-sort="-{{ response.response__date_created|date:'U' }}">{{ response.response__date_created|timesince|linebreak_on_comma }}</td>
                                         {% if not study.study_type.is_external %}
                                             <td>
                                                 {% if response.response__completed %}
