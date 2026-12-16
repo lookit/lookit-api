@@ -71,6 +71,28 @@
                                 {% if response.is_preview %}
                                     <br>
                                     <strong>[Preview]</strong>
+                                {% else %}
+                                    <br>
+                                    <span class="consent-tally-status">
+                                        {% if response.is_tallied %}
+                                            <span class="text-nowrap">{% include "studies/svg/tallied_check.svg.html" with extra_class="d-inline" %} Tallied</span>
+                                        {% else %}
+                                            <span class="text-nowrap">{% include "studies/svg/tallied_xmark.svg.html" with extra_class="d-inline" %} Not tallied</span>
+                                        {% endif %}
+                                    </span>
+                                    {% if response.tally_note == "reject_untallies" %}
+                                        <span class="d-block small mt-1">Rejecting this consent will automatically mark it as untallied.</span>
+                                    {% elif response.tally_note == "accept_tallies" %}
+                                        <span class="d-block small mt-1">Accepting this consent, or reverting it to pending, will automatically mark it as tallied.</span>
+                                    {% elif response.tally_note == "override_tallied" %}
+                                        <span class="d-block small mt-1">Marked as tallied by a researcher. Changing the consent ruling will not change this status.</span>
+                                    {% elif response.tally_note == "override_untallied" %}
+                                        <span class="d-block small mt-1">Marked as untallied by a researcher. Changing the consent ruling will not change this status.</span>
+                                    {% elif response.tally_note == "incomplete" %}
+                                        <span class="d-block small mt-1">Incomplete response. This response will not be tallied regardless of the consent ruling.</span>
+                                    {% elif response.tally_note == "ineligible" %}
+                                        <span class="d-block small mt-1">Child was ineligible. This response will not be tallied regardless of the consent ruling.</span>
+                                    {% endif %}
                                 {% endif %}
                                 {% if response.survey_consent %}
                                     <br>
