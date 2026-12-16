@@ -207,7 +207,7 @@ function updateInfoBox(index) {
     document.querySelector('.response-id').textContent =
         `Response ${selected_response.dataset.responseId}, `;
     document.querySelector('.short-child-id').textContent =
-        `Child ${selected_response.children[1].textContent}`;
+        `Child ${selected_response.querySelector('.child-id-cell').textContent}`;
     document.querySelector('.response-date').textContent = moment.utc(
         rows[2].children[1].textContent
     ).format('M/D/YYYY h:mm A z');
