@@ -4,6 +4,7 @@ from datetime import timedelta
 from functools import reduce
 from typing import Dict
 
+from django.conf import settings
 from django.core.exceptions import FieldError
 from django.db import models
 from django.db.models import (
@@ -11,6 +12,7 @@ from django.db.models import (
     Exists,
     F,
     IntegerField,
+    Min,
     OuterRef,
     Q,
     Subquery,
@@ -417,6 +419,36 @@ def get_response_type_counts(study) -> Dict:
         counts["total_available"] + counts["total_pending"] + counts["total_rejected"]
     )
     return counts
+
+
+def get_unsettled_pending_consent_tallied(study) -> Dict:
+    """Responses awaiting a consent ruling that will settle as tallied unless reviewed in time.
+
+    For an internal study, a response whose consent is still pending when its settlement window
+    closes settles as tallied (accounting spec P17). These responses aren't on the Individual
+    Responses page, which only lists approved responses, so the page warns about them instead.
+    Responses created before settlement started never settle, so they aren't included.
+
+    Returns a dict with:
+    - count: non-preview, unsettled, effectively tallied responses with a pending/null ruling
+    - earliest_date_created: date_created of the oldest of those (the next to settle), or None
+    """
+    newest_ruling = Subquery(
+        ConsentRuling.objects.filter(response=OuterRef("pk"))
+        .order_by("-created_at")
+        .values("action")[:1]
+    )
+    return (
+        study.judgeable_responses.filter(
+            is_preview=False,
+            tally_settled_at__isnull=True,
+            date_created__gte=settings.ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT,
+        )
+        .annotate(current_ruling=newest_ruling)
+        .filter(Q(current_ruling__isnull=True) | Q(current_ruling="pending"))
+        .filter(EFFECTIVELY_TALLIED_Q)
+        .aggregate(count=Count("id"), earliest_date_created=Min("date_created"))
+    )
 
 
 def get_consented_responses_qs():
