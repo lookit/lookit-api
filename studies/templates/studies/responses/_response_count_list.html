@@ -1,13 +1,16 @@
+{% comment %}
+    Tallied and untallied counts of non-preview responses: a Total row and, if show_consent_rows,
+    a row for each consent judgment. counts is the output of get_response_type_counts(_external).
+{% endcomment %}
 <table class="table table-sm align-middle mb-0 w-100" style="table-layout: fixed;">
     <colgroup>
-        <col style="width: 25%;">
-        <col style="width: 25%;">
-        <col style="width: 25%;">
+        <col style="width: 40%;">
+        <col style="width: 30%;">
+        <col style="width: 30%;">
     </colgroup>
-    {% if show_headers %}
     <thead>
         <tr>
-            <th scope="col" class="text-center py-3 text-nowrap"></th>
+            <th scope="col" class="text-center py-3 text-nowrap"><span class="visually-hidden">Responses</span></th>
             <th scope="col" class="text-center py-3 text-nowrap fs-4">
                 Tallied
                 {% include "studies/svg/tallied_check.svg.html" with extra_class="d-inline" %}
@@ -18,15 +21,31 @@
             </th>
         </tr>
     </thead>
-    {% endif %}
     <tbody>
-        <tr>
-            <td class="fs-4 lh-lg" style="min-height: 7rem;">
-                {{ group_title_1 }}{% if group_title_2 %}<br>{{ group_title_2 }}{% endif %}
-                {% if group_description %}<p class="text-muted">{{ group_description }}</p>{% endif %}
-            </td>
-            <td class="text-center fs-3 lh-lg {% if highlight_tallied %}bg-success bg-opacity-25{% endif %}">{% if group_tallied == "NA" %}-{% else %}{{ group_tallied }}{% if group_tallied_pending %}<br>({{ group_tallied_pending }}){% endif %}{% endif %}</td>
-            <td class="text-center fs-3 lh-lg">{{ group_untallied }}{% if group_untallied_pending %}<br>({{ group_untallied_pending }}){% endif %}</td>
-        </tr>
+        {# A heavier line under Total separates it from the breakdown by consent judgment #}
+        {% with line=show_consent_rows|yesno:"border-bottom border-2 border-dark," %}
+            <tr>
+                <th scope="row" class="fs-4 lh-lg {{ line }}">Total</th>
+                <td class="text-center fs-3 lh-lg fw-semibold {{ line }}">{{ counts.tallied }}</td>
+                <td class="text-center fs-3 lh-lg fw-semibold {{ line }}">{{ counts.untallied }}</td>
+            </tr>
+        {% endwith %}
+        {% if show_consent_rows %}
+            <tr>
+                <th scope="row" class="fs-5 fw-normal">Approved consent</th>
+                <td class="text-center fs-4">{{ counts.tallied_approved }}</td>
+                <td class="text-center fs-4">{{ counts.untallied_approved }}</td>
+            </tr>
+            <tr>
+                <th scope="row" class="fs-5 fw-normal">Pending consent judgment</th>
+                <td class="text-center fs-4">{{ counts.tallied_pending }}</td>
+                <td class="text-center fs-4">{{ counts.untallied_pending }}</td>
+            </tr>
+            <tr>
+                <th scope="row" class="fs-5 fw-normal">Rejected consent</th>
+                <td class="text-center fs-4">{{ counts.tallied_rejected }}</td>
+                <td class="text-center fs-4">{{ counts.untallied_rejected }}</td>
+            </tr>
+        {% endif %}
     </tbody>
 </table>

@@ -312,7 +312,7 @@ def get_response_type_counts_external(study) -> Dict:
 def get_response_type_counts(study) -> Dict:
     """Produce a break down of consent status x tallied/untallied/preview status for internal studies.
 
-    The breakdown is somewhat non-intuitive because the pending repsonses count towards the study's tallied/untallied response counts (for the purpose of response limits), but rejected counts do not. Responses with rejected consents are automatically untallied, which means that rejected consent responses are not broken down into tallied/untallied.
+    Pending responses count towards the study's tallied/untallied response counts (for the purpose of response limits), as if their consent will be approved. Responses with rejected consent are automatically untallied, but some are still tallied: a researcher marked them as tallied, or they settled as tallied while their consent was pending and it was rejected later. So rejected responses are broken down into tallied/untallied too, and the tallied total matches Study.tallied_response_count.
 
     Only judgeable responses (completed_consent_frame=True) are counted, to match the Consent Manager and Individual Responses page. Responses that never completed the consent frame have no consent ruling, so they would otherwise be counted as pending.
 
@@ -324,10 +324,12 @@ def get_response_type_counts(study) -> Dict:
     - tallied_pending: non-preview, effectively tallied, pending/null consent ruling
     - untallied_approved: non-preview, effectively untallied, accepted consent
     - untallied_pending: non-preview, effectively untallied, pending/null consent ruling
-    - nonpreview_rejected: non-preview responses with rejected consent
+    - tallied_rejected: non-preview, effectively tallied, rejected consent
+    - untallied_rejected: non-preview, effectively untallied, rejected consent
+    - nonpreview_rejected: non-preview responses with rejected consent (tallied_rejected + untallied_rejected)
     - preview: all preview responses (preview_approved + preview_pending)
-    - tallied: all effectively tallied non-preview responses (tallied_approved + tallied_pending)
-    - untallied: all effectively untallied non-preview responses (untallied_approved + untallied_pending)
+    - tallied: all effectively tallied non-preview responses (tallied_approved + tallied_pending + tallied_rejected)
+    - untallied: all effectively untallied non-preview responses (untallied_approved + untallied_pending + untallied_rejected)
     - total_available: all responses with accepted consent (preview_approved + tallied_approved + untallied_approved)
     - total_pending: all responses with pending/null consent (preview_pending + tallied_pending + untallied_pending)
     - total_rejected: all responses with rejected consent (preview_rejected + nonpreview_rejected)
@@ -371,13 +373,33 @@ def get_response_type_counts(study) -> Dict:
             "id",
             filter=Q(is_preview=False) & is_effectively_untallied & is_pending_ruling,
         ),
-        nonpreview_rejected=Count(
-            "id", filter=Q(is_preview=False) & Q(current_ruling="rejected")
+        tallied_rejected=Count(
+            "id",
+            filter=Q(is_preview=False)
+            & EFFECTIVELY_TALLIED_Q
+            & Q(current_ruling="rejected"),
+        ),
+        untallied_rejected=Count(
+            "id",
+            filter=Q(is_preview=False)
+            & is_effectively_untallied
+            & Q(current_ruling="rejected"),
         ),
     )
+    counts["nonpreview_rejected"] = (
+        counts["tallied_rejected"] + counts["untallied_rejected"]
+    )
     counts["preview"] = counts["preview_approved"] + counts["preview_pending"]
-    counts["tallied"] = counts["tallied_approved"] + counts["tallied_pending"]
-    counts["untallied"] = counts["untallied_approved"] + counts["untallied_pending"]
+    counts["tallied"] = (
+        counts["tallied_approved"]
+        + counts["tallied_pending"]
+        + counts["tallied_rejected"]
+    )
+    counts["untallied"] = (
+        counts["untallied_approved"]
+        + counts["untallied_pending"]
+        + counts["untallied_rejected"]
+    )
     counts["total_available"] = (
         counts["preview_approved"]
         + counts["tallied_approved"]
