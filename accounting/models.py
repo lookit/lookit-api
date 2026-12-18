@@ -24,9 +24,14 @@ class GrantType(models.TextChoices):
     if the grant type is 'study allowance', then the points must be linked to a specific study.
     The 'deficit' type is created on demand when a lab overdraws (it cannot actually be
     'granted' by an admin).
+
+    The paid types are 'membership', 'single-study license' (the study credits a lab buys
+    without a membership) and 'top-up' (extra points bought on top of a membership or a
+    single-study license). A license is always study credits and a top-up is always points.
     """
 
     MEMBERSHIP = "MEMBERSHIP", "Membership"
+    STUDY_LICENSE = "STUDY_LICENSE", "Single-study license"
     TOP_UP = "TOP_UP", "Top-up"
     REFERRAL_BONUS = "REFERRAL_BONUS", "Referral bonus"
     PROMOTIONAL = "PROMOTIONAL", "Promotional"
@@ -34,6 +39,13 @@ class GrantType(models.TextChoices):
     ADJUSTMENT = "ADJUSTMENT", "Adjustment"
     STUDY_ALLOWANCE = "STUDY_ALLOWANCE", "Study allowance"
     DEFICIT = "DEFICIT", "Deficit"
+
+
+# The grant types a lab pays for (P9). Stage 3 links every lot of these types to its purchase
+# or membership term, and a shortfall on one is granted with the same type (P20).
+PAID_GRANT_TYPES = frozenset(
+    {GrantType.MEMBERSHIP, GrantType.STUDY_LICENSE, GrantType.TOP_UP}
+)
 
 
 class StudyScope(models.TextChoices):
