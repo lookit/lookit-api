@@ -15,17 +15,27 @@ from studies.models import StudyType
 SAMPLE_SIZE = 20
 
 
+# The checks that are not numbered invariants in §4 of the spec are named instead.
+EXPIRY = "expiry"
+
+
 @dataclass
 class Violation:
-    invariant: int
+    invariant: int | str
     description: str
     count: int
     sample: list = field(default_factory=list)
 
+    @property
+    def label(self):
+        if isinstance(self.invariant, int):
+            return f"Invariant {self.invariant}"
+        return f"{self.invariant.capitalize()} check"
+
     def __str__(self):
         ids = ", ".join(str(s) for s in self.sample)
         more = f" (first {len(self.sample)}: {ids})" if self.sample else ""
-        return f"Invariant {self.invariant}: {self.count} {self.description}{more}"
+        return f"{self.label}: {self.count} {self.description}{more}"
 
 
 def _violation(invariant, description, queryset, sample_field):
@@ -132,6 +142,14 @@ def check_invariants() -> list[Violation]:
             14,
             "ledger row(s) whose lab differs from their lot's lab",
             LedgerEntry.objects.exclude(lab=F("lot__lab")),
+            "id",
+        ),
+        (
+            # expire_lot writes the EXPIRE row and stamps expired_at in one transaction, so
+            # an expired lot never has anything left to spend (D4).
+            EXPIRY,
+            "expired lot(s) that still hold a positive balance",
+            Lot.objects.filter(expired_at__isnull=False, amount_remaining__gt=0),
             "id",
         ),
     ]
