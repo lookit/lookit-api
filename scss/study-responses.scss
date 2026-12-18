@@ -63,8 +63,27 @@ input.tallied-checkbox:disabled + span .icon-tallied-xmark {
     cursor: not-allowed;
 }
 
-// DataTables right-aligns columns it detects as numbers or dates (Response ID, Date),
-// which left wide gaps next to the left-aligned columns. Left-align everything.
+// A settled response can't be changed, but keeps its colour so tallied/untallied stays readable.
+// The Tally Settlement column says why it's locked. Unsettled responses that the user can't
+// edit stay grey.
+input.tallied-checkbox.tally-settled:disabled:checked + span .icon-tallied-check {
+    color: var(--bs-success);
+    fill: var(--bs-success);
+}
+
+input.tallied-checkbox.tally-settled:disabled:not(:checked) + span .icon-tallied-xmark {
+    color: $red;
+    fill: $red;
+}
+
+// Tally Settlement column
+.icon-settled-lock {
+    fill: currentColor;
+    vertical-align: -2px;
+}
+
+// DataTables right-aligns columns it detects as numbers or dates (Tally Settlement, Response ID,
+// Date), which left wide gaps next to the left-aligned columns. Left-align everything.
 #individualResponsesTable th,
 #individualResponsesTable td {
     text-align: left;
