@@ -89,7 +89,26 @@ input.tallied-checkbox.tally-settled:disabled:not(:checked) + span .icon-tallied
     text-align: left;
 }
 
-// Consent Manager: tallied status of each response in the list
+// Two shades of orange (hue of #fa9800): dark on white for 4.5:1 contrast, light on the
+// selected row's blue for 3:1 (even white only reaches 3.9:1 on that blue)
+.settles-soon {
+    color: #a96700;
+}
+
+#individualResponsesTable tr.selected .settles-soon,
+#list-of-responses .response-option.active .settles-soon {
+    color: #ffdda7;
+}
+
+// Consent Manager: a response with an unsubmitted ruling gets a tinted background
+// (green/yellow/red), so use a darker shade of the same orange to keep 4.5:1
+#list-of-responses .response-option:not(.active).list-group-item-success .settles-soon,
+#list-of-responses .response-option:not(.active).list-group-item-warning .settles-soon,
+#list-of-responses .response-option:not(.active).list-group-item-danger .settles-soon {
+    color: #8f5800;
+}
+
+// Consent Manager: tallied and settlement status of each response in the list
 .consent-tally-status .icon-tallied-check,
 .consent-tally-status .icon-tallied-xmark {
     height: 1em;

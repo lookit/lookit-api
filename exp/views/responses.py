@@ -1449,6 +1449,7 @@ class StudyResponsesConsentManager(
         # Using a map for arbitrarily structured data - lists and objects that we can't just trivially shove onto
         # data-* properties in HTML
         response_key_value_store = {}
+        now = timezone.now()
 
         paginator = Paginator(responses, RESPONSE_PAGE_SIZE)
         for page_num in paginator.page_range:
@@ -1471,9 +1472,9 @@ class StudyResponsesConsentManager(
                 response["uuid"] = str(response.pop("uuid"))
                 response_json["videos"] = response.pop("videos")
 
-                # Tallied status for non-preview responses. A researcher override takes
+                # Tallied/settlement status for non-preview responses. A researcher override takes
                 # precedence over the system's tallied status, and isn't changed by a consent
-                # ruling. Neither is a settled status, so settled responses get no note.
+                # ruling.
                 override = response.pop("is_tallied_researcher_override")
                 # Need to use 'is not None' to detect the presence/abscence of a researcher override,
                 # because False is a valid value (meaning 'mark as untallied')
@@ -1483,6 +1484,10 @@ class StudyResponsesConsentManager(
                     response["is_tallied"] = override
                 response["tally_settled"] = response.pop("tally_settled_at") is not None
                 if not (response["is_preview"] or response["tally_settled"]):
+                    if can_settle(response["date_created"]):
+                        response["tally"] = settlement_countdown(
+                            response["date_created"], now
+                        )
                     # If it's still possible to change the tally status, then add a note
                     # about how it might be affected by the consent ruling
                     response["tally_note"] = consent_ruling_tally_note(
