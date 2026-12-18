@@ -251,6 +251,7 @@ class Lot(models.Model):
     def clean(self):
         errors = {
             **self._amount_errors(),
+            **self._grant_type_errors(),
             **self._study_errors(),
             **self._points_per_credit_errors(),
             **self._date_errors(),
@@ -266,6 +267,28 @@ class Lot(models.Model):
         ):
             return {"amount_granted": "A grant must be for at least one unit."}
         return {}
+
+    def _grant_type_errors(self):
+        # A license is credits and a top-up is points (P9). Checked for new lots only, so
+        # a lot granted before this rule existed can still be edited.
+        if not self._state.adding or not self.unit:
+            return {}
+        if (
+            self.grant_type == GrantType.STUDY_LICENSE
+            and self.unit != Unit.STUDY_CREDIT
+        ):
+            message = (
+                "A single-study license is study credits. Extra points bought on top "
+                "of a license are a Top-up."
+            )
+        elif self.grant_type == GrantType.TOP_UP and self.unit != Unit.POINT:
+            message = (
+                "A top-up is points. Study credits bought without a membership are a "
+                "Single-study license."
+            )
+        else:
+            return {}
+        return {"grant_type": message}
 
     def _study_errors(self):
         # Later checks on the same field replace earlier ones, so the last is shown.
