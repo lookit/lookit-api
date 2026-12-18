@@ -117,7 +117,14 @@ class Lot(models.Model):
         help_text="The study this allowance belongs to. This is always empty for study credits, "
         "and empty for points that are not applied to a specific study.",
     )
-    grant_type = models.CharField(max_length=32, choices=GrantType.choices)
+    grant_type = models.CharField(
+        max_length=32,
+        choices=GrantType.choices,
+        help_text="Anything the lab paid for must be Membership, Single-study license "
+        "(study credits bought without a membership) or Top-up (extra points bought on "
+        "top of either): paid grants will be linked to their purchase by grant type, and "
+        "the grant type cannot be changed after creation.",
+    )
     amount_granted = models.PositiveIntegerField(
         help_text="Cannot be changed after creation."
     )
@@ -144,8 +151,9 @@ class Lot(models.Model):
         null=True,
         blank=True,
         help_text="Study credits only, and required for them: the points each credit in "
-        "this lot gives a study when it is approved (for example 200 for a single study, "
-        "100 for a single external study). Cannot be changed after creation.",
+        "this lot gives a study when it is approved (200 for a single internal study "
+        "license, 100 for a single external study license). Cannot be changed after "
+        "creation.",
     )
     created_by = models.ForeignKey(
         "accounts.User", null=True, blank=True, on_delete=models.SET_NULL
