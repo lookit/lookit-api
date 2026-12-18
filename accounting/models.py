@@ -70,7 +70,7 @@ class StudyScope(models.TextChoices):
 
 
 class EntryType(models.TextChoices):
-    """Reason for the adjustment to point/credit balance in the ledger.
+    """Reason for a change to a point/credit balance in the ledger.
 
     Grant = Awarded (positive).
     Consume = Used (negative).
