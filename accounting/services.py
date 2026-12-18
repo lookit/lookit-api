@@ -12,7 +12,15 @@ from django.db.models import F, Q, QuerySet, Sum, Value
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
-from accounting.models import EntryType, GrantType, LedgerEntry, Lot, StudyScope, Unit
+from accounting.models import (
+    PAID_GRANT_TYPES,
+    EntryType,
+    GrantType,
+    LedgerEntry,
+    Lot,
+    StudyScope,
+    Unit,
+)
 
 
 def _require_unit(unit) -> str:
@@ -183,6 +191,135 @@ def grant(
             )
 
     return lot
+
+
+def expire_lot(lot: Lot) -> LedgerEntry | None:
+    """Expire whatever remains in a lapsed lot (D4) and stamp its ``expired_at``.
+
+    Writes one ``EXPIRE`` row for the lot's whole remaining balance, effective now (P5), and
+    stamps ``expired_at``. Works the same for points and study credits.
+
+    Idempotent: returns None and writes nothing for a lot already stamped, a lot with
+    nothing left (it is not stamped either, as the nightly job never selects it), or a lot
+    that has not lapsed. The lot is re-read under its lock, so a lot whose expiry staff
+    extended after it was selected is left alone. ``lot`` is refreshed in place.
+    """
+    with transaction.atomic():
+        lot.refresh_from_db(from_queryset=Lot.objects.select_for_update())
+        now = timezone.now()
+        if lot.expired_at is not None or lot.amount_remaining <= 0:
+            return None
+        if lot.expires_at is None or lot.expires_at > now:
+            return None
+        entry = _post(
+            lot,
+            -lot.amount_remaining,
+            EntryType.EXPIRE,
+            group_id=uuid.uuid4(),
+            effective_at=now,
+            # A study allowance's rows all name its study, like its GRANT row.
+            study=lot.study,
+            memo=f"Lot expired at {lot.expires_at.isoformat()}",
+        )
+        lot.expired_at = now
+        lot.save(update_fields=["expired_at", "modified_at"])
+    return entry
+
+
+def how_to_add_more(lot: Lot, *, same_terms: bool = True) -> str:
+    """Say what to grant when a correction to ``lot`` cannot add what is missing (P20).
+
+    A shortfall on a paid grant keeps its grant type, so that Stage 3 can link it to the
+    same purchase or term as ``lot``; anything else is an ``ADJUSTMENT`` lot. ``same_terms``
+    adds that the new lot should match ``lot``'s expiry, study, scope and priority, which
+    makes no sense for an expired lot.
+    """
+    if lot.grant_type not in PAID_GRANT_TYPES:
+        return "grant a new Adjustment lot"
+    label = GrantType(lot.grant_type).label
+    terms = " with the same terms" if same_terms else ""
+    return f"grant a new {label} lot{terms}, so it can be linked to the same purchase"
+
+
+def correct_lot(
+    lot: Lot, amount: int, *, reason: str, actor, study=None
+) -> LedgerEntry:
+    """Correct a lot by hand (P20): one ``ADJUSTMENT`` row of ``amount`` against it.
+
+    A negative ``amount`` removes points or credits from the lot, for example a grant to the
+    wrong lab or an invalid referral bonus. A positive one restores what an earlier
+    correction removed, up to the lot's ``amount_granted``; adding more than that is a new
+    lot through grant(), of the lot's own grant type for a paid grant and ``ADJUSTMENT``
+    otherwise (see how_to_add_more). ``reason`` becomes the row's memo and ``actor``, the
+    staff member making the correction, its ``created_by``.
+
+    ``study`` names the study the correction concerns and is written to the row. On a
+    study-scoped lot it defaults to the lot's study and must be that study; on a lab-level
+    lot (the pool, or study credits) it is optional and must belong to the lot's lab.
+
+    Raises ValueError and writes nothing for an empty reason, a zero or non-integer amount,
+    no actor, a ``DEFICIT`` lot (only grants settle a deficit, P3), an expired lot (restored
+    points would be spendable past their expiry), a result below zero (invariant 3) or
+    above ``amount_granted`` (which cannot be changed), and a study the rules above refuse.
+    For a deficit or an expired lot, grant a new lot instead of correcting this one; the
+    error says which grant type. ``lot`` is refreshed in place.
+
+    The row is effective now, or at the lot's ``granted_at`` if that is later, so that a
+    correction to a future-dated lot is not counted in any balance before the lot is.
+    """
+    if not isinstance(amount, int) or isinstance(amount, bool) or amount == 0:
+        raise ValueError("A correction amount must be a non-zero whole number.")
+    reason = (reason or "").strip()
+    if not reason:
+        raise ValueError("A correction needs a reason.")
+    if actor is None:
+        raise ValueError("A correction must record the staff member who made it.")
+    if lot.grant_type == GrantType.DEFICIT:
+        raise ValueError(
+            "A deficit lot cannot be corrected: only a grant settles a deficit. "
+            "Grant a new Adjustment lot instead."
+        )
+    if study is None:
+        study = lot.study
+    elif lot.study_id is not None and study.pk != lot.study_id:
+        raise ValueError(
+            "This lot belongs to one study, so a correction to it can only name that study."
+        )
+    elif study.lab_id != lot.lab_id:
+        raise ValueError("The study must belong to the lot's lab.")
+
+    with transaction.atomic():
+        lot.refresh_from_db(from_queryset=Lot.objects.select_for_update())
+        now = timezone.now()
+        if lot.expired_at is not None or (
+            lot.expires_at is not None and lot.expires_at <= now
+        ):
+            raise ValueError(
+                "This lot has expired, so it cannot be corrected. Instead, "
+                f"{how_to_add_more(lot, same_terms=False)}."
+            )
+        result = lot.amount_remaining + amount
+        if result < 0:
+            raise ValueError(
+                f"This lot holds {lot.amount_remaining}, so at most "
+                f"{lot.amount_remaining} can be removed from it."
+            )
+        if result > lot.amount_granted:
+            raise ValueError(
+                f"This lot holds {lot.amount_remaining} of the {lot.amount_granted} "
+                f"granted, so at most {lot.amount_granted - lot.amount_remaining} can "
+                f"be restored to it. To add more, {how_to_add_more(lot)}."
+            )
+        return _post(
+            lot,
+            amount,
+            EntryType.ADJUSTMENT,
+            group_id=uuid.uuid4(),
+            effective_at=max(now, lot.granted_at),
+            actor=actor,
+            study=study,
+            memo=reason,
+        )
 
 
 def lab_balance(lab, unit: str, *, at=None) -> int:
