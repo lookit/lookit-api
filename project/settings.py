@@ -534,6 +534,7 @@ CELERY_TASK_ROUTES = {
     "studies.tasks.delete_video_from_cloud": {"queue": "cleanup"},
     "studies.tasks.cleanup*": {"queue": "cleanup"},
     "studies.tasks.settle_due_responses": {"queue": "cleanup"},
+    "accounting.tasks.expire_lots": {"queue": "cleanup"},
     "studies.helpers.send_mail": {"queue": "email"},
     "studies.tasks.send_announcement_emails": {"queue": "email"},
 }

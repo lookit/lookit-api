@@ -126,6 +126,10 @@ list(services.lot_balances(lab, Unit.POINT).values("grant_type", "study_id", "ba
 
 Every balance function requires a unit. Only create lots and ledger entries through the public functions in `services.py` (currently `services.grant()`, `services.correct_lot()` and `services.expire_lot()`). Never use `Lot.objects.create(...)`, `LedgerEntry.objects.create(...)` or `.save()` on a new object, and don’t call the private methods in `services.py` - those actions will skip the balance updates, deficit settlement, and validation that keep the lots and ledger consistent. The database doesn’t block them, and `make checkledger` won’t always catch the damage. For local test data, use `make seedledger` and `make resetledger` (see sections 1 and 2).
 
+**Expiry**
+
+A lot with an expiry date stops counting towards the lab's balance once the nightly `accounting.tasks.expire_lots` task expires it. That task writes an *Expire* ledger entry for whatever is left in each lot past its expiry date and marks the lot expired. It runs at 00:30 US Eastern from the *Nightly lot expiry* periodic task (on the `cleanup` queue), and running it again changes nothing. To run it now in a local shell: `from accounting.tasks import expire_lots; expire_lots()`.
+
 
 ## 4. Switching back to a branch without the accounting app
 
