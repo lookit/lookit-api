@@ -360,45 +360,54 @@
         </div>
         <div class="row my-4">
             <div class="col">
-            {% for response in response_data %}
-            <div class="card bg-light my-4 response-status-container"
-                    id="response-status-container-{{ forloop.counter }}"
-                    style="display:none">
-                <div class="card-body">
-                    <h5 class="card-title response-status">Response {{ response.response__id }}: <span id="response-status-title-{{ forloop.counter }}"></span></h5>
-                    <table class="table table-sm table-hover response-status-table">
-                        <caption class="visually-hidden">Response tallied status</caption>
-                        <thead class="visually-hidden">
-                            <tr>
-                                <th scope="col">Status item</th>
-                                <th scope="col">Value</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {% for pair in response.status %}
-                                <tr id="resp-status-{{ pair.name|slugify }}-{{ response.response__id }}" class="{% if pair.name == 'Completed' %} {% if pair.value == True %} list-group-item-success {% else %} list-group-item-danger {% endif %} {% endif %} {% if pair.name == 'Withdrawn' %} {% if pair.value == False %} list-group-item-success {% else %} list-group-item-danger {% endif %} {% endif %} {% if pair.name == 'Eligibility' %} {% for el in pair.value %} {% if '_' in el %} list-group-item-danger {% else %} list-group-item-success {% endif %} {% empty %} list-group-item-success {% endfor %} {% endif %} {% if pair.name == 'Preview' %} {% if pair.value == False %} list-group-item-success {% else %} list-group-item-danger {% endif %} {% endif %} {% if pair.name == 'Researcher override' %} {% if pair.value == True %} list-group-item-success {% elif pair.value == False %} list-group-item-danger {% endif %} {% endif %}">
-                                    <td class="resp-status-name">{{ pair.name }}</td>
-                                    <td class="resp-status-value">{% if pair.name == 'Researcher override' %} {% if pair.value == True %} Tallied {% elif pair.value == False %} Untallied {% elif pair.value == None %} None {% endif %} {% else %} {{ pair.value }} {% endif %}</td>
+                {% for response in response_data %}
+                <div class="card bg-light my-4 response-status-container"
+                        id="response-status-container-{{ forloop.counter }}"
+                        style="display:none">
+                    <div class="card-body">
+                        <h5 class="card-title response-status">Response {{ response.response__id }}: <span id="response-status-title-{{ forloop.counter }}"></span></h5>
+                        <table class="table table-sm table-hover response-status-table">
+                            <caption class="visually-hidden">Response tallied status</caption>
+                            <thead class="visually-hidden">
+                                <tr>
+                                    <th scope="col">Status item</th>
+                                    <th scope="col">Value</th>
                                 </tr>
-                            {% endfor %}
-                        </tbody>
-                    </table>
-                    {% if response.response__is_preview %}
+                            </thead>
+                            <tbody>
+                                {% for pair in response.status %}
+                                    <tr id="resp-status-{{ pair.name|slugify }}-{{ response.response__id }}" class="{% if pair.name == 'Completed' %} {% if pair.value == True %} list-group-item-success {% else %} list-group-item-danger {% endif %} {% endif %} {% if pair.name == 'Withdrawn' %} {% if pair.value == False %} list-group-item-success {% else %} list-group-item-danger {% endif %} {% endif %} {% if pair.name == 'Eligibility' %} {% for el in pair.value %} {% if '_' in el %} list-group-item-danger {% else %} list-group-item-success {% endif %} {% empty %} list-group-item-success {% endfor %} {% endif %} {% if pair.name == 'Preview' %} {% if pair.value == False %} list-group-item-success {% else %} list-group-item-danger {% endif %} {% endif %} {% if pair.name == 'Researcher override' %} {% if pair.value == True %} list-group-item-success {% elif pair.value == False %} list-group-item-danger {% endif %} {% endif %}">
+                                        <td class="resp-status-name">{{ pair.name }}</td>
+                                        <td class="resp-status-value">{% if pair.name == 'Researcher override' %} {% if pair.value == True %} Tallied {% elif pair.value == False %} Untallied {% elif pair.value == None %} None {% endif %} {% else %} {{ pair.value }} {% endif %}</td>
+                                    </tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                        {% if response.response__is_preview %}
                         <p class="text-muted text-center mb-0">Preview responses aren't tallied.</p>
-                    {% elif can_edit_feedback %}
-                    <div class="d-flex justify-content-evenly">
-                        <button class="{{ btn_primary_classes }}"
-                                data-bs-toggle="modal"
-                                data-bs-target="#tallyConfirmModal"
-                                data-response-id="{{ response.response__id }}"
-                                data-response-index="{{ forloop.counter }}">
-                            Change tallied status of this response
-                        </button>
+                        {% elif response.response__tally_settled %}
+                        <p class="text-muted text-center mb-0">
+                            The tallied status of this response has settled and can no longer be changed.
+                        </p>
+                        {% elif can_edit_feedback %}
+                        <div class="d-flex justify-content-evenly">
+                            <button class="{{ btn_primary_classes }}"
+                                    data-bs-toggle="modal"
+                                    data-bs-target="#tallyConfirmModal"
+                                    data-response-id="{{ response.response__id }}"
+                                    data-response-index="{{ forloop.counter }}">
+                                Change tallied status of this response
+                            </button>
+                        </div>
+                        {% if response.response__tally_settles_at %}
+                        <p class="text-muted text-center mt-2 mb-0">
+                            You can change the tallied status of this response until it settles, expected overnight on {{ response.response__tally_settles_at|date:'N j, Y' }}.
+                        </p>
+                        {% endif %}
+                        {% endif %}
                     </div>
-                    {% endif %}
                 </div>
-            </div>
-            {% endfor %}
+                {% endfor %}
                 {% if study.show_videos %}
                     <div class="card bg-light my-4">
                         <div class="card-body">
