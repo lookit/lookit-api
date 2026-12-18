@@ -9,9 +9,14 @@ import zipfile
 from functools import cached_property
 from typing import Dict, KeysView, List, NamedTuple, Set, Text, Union
 
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.mixins import UserPassesTestMixin
-from django.core.exceptions import ObjectDoesNotExist, SuspiciousOperation
+from django.core.exceptions import (
+    ObjectDoesNotExist,
+    SuspiciousOperation,
+    ValidationError,
+)
 from django.core.paginator import Paginator
 from django.db.models import Prefetch
 from django.http import (
@@ -22,6 +27,7 @@ from django.http import (
     StreamingHttpResponse,
 )
 from django.shortcuts import redirect, reverse
+from django.utils import timezone
 from django.utils.text import slugify
 from django.views import generic
 from django.views.generic.base import View
@@ -43,8 +49,8 @@ from exp.views.mixins import (
     StudyLookupMixin,
 )
 from exp.views.responses_data import DEMOGRAPHIC_COLUMNS, RESPONSE_COLUMNS
-from studies.helpers import get_absolute_url
-from studies.models import Feedback, Response, Study, Video
+from studies.helpers import ResponseEligibility, get_absolute_url
+from studies.models import REJECTED, Feedback, Response, Study, Video
 from studies.permissions import StudyPermission
 from studies.queries import (
     get_consent_statistics,
@@ -52,6 +58,11 @@ from studies.queries import (
     get_response_type_counts_external,
     get_responses_with_current_rulings_and_videos,
     get_summary_statistics_external,
+    get_unsettled_pending_consent_tallied,
+)
+from studies.settlement import (
+    can_settle,
+    expected_settlement_time,
 )
 from studies.tasks import build_framedata_dict, build_zipfile_of_videos
 
@@ -837,6 +848,64 @@ class DemographicDownloadMixin(CanViewStudyResponsesMixin, MultipleObjectMixin):
         )
 
 
+# Unsettled responses this close to settling are highlighted
+SETTLES_SOON_DAYS = 3
+
+
+def settlement_countdown(date_created, now):
+    """When an unsettled response created at date_created is expected to settle, and how soon."""
+    settles_at = expected_settlement_time(date_created, now)
+    seconds_left = int((settles_at - now).total_seconds())
+    days_left = seconds_left // 86400
+    return {
+        "settles_at": settles_at,
+        "seconds_left": seconds_left,
+        "days_left": days_left,
+        "soon": days_left < SETTLES_SOON_DAYS,
+    }
+
+
+def consent_ruling_tally_note(response, override):
+    """How a new consent ruling would affect an unsettled response's tallied status.
+
+    Mirrors Response.compute_is_tallied for internal studies (the only ones with a consent
+    manager). Every response listed in this view has completed the consent frame.
+    Returns a key for the note shown in the consent manager, or None.
+    """
+    if response["is_tallied"]:
+        return "override_tallied" if override is not None else "reject_untallies"
+    if override is not None:
+        return "override_untallied"
+    if not response["completed"]:
+        return "incomplete"
+    eligibility = response["eligibility"]
+    if eligibility and ResponseEligibility.ELIGIBLE not in eligibility:
+        return "ineligible"
+    if response["current_ruling"] == REJECTED:
+        return "accept_tallies"
+    return None
+
+
+def tally_if_accepted(response):
+    """The tallied status a response would have with an accepted or pending consent ruling.
+
+    For the consent manager's Session Data, where the current status alone is misleading for
+    rejected consents. Mirrors Response.compute_is_tallied for internal studies without the
+    rejection check. Expects the effective (override-aware) is_tallied, as set up in
+    StudyResponsesConsentManager. Returns whether it would be tallied, and why it can't change
+    (None if it depends on the response itself).
+    """
+    if response["is_preview"]:
+        return {"tallied": False, "reason": "preview"}
+    if response["tally_overridden"]:
+        return {"tallied": response["is_tallied"], "reason": "researcher override"}
+    if response["tally_settled"]:
+        return {"tallied": response["is_tallied"], "reason": "settled"}
+    eligibility = response["eligibility"]
+    eligible = not eligibility or ResponseEligibility.ELIGIBLE in eligibility
+    return {"tallied": bool(response["completed"] and eligible), "reason": None}
+
+
 class StudyResponsesList(CanViewStudyResponsesMixin, generic.ListView):
     """
     View to display a list of study responses.
@@ -894,6 +963,7 @@ class StudyResponsesList(CanViewStudyResponsesMixin, generic.ListView):
         context["payment_status_options"] = list(Response.PAYMENT_STATUS_CHOICES)
 
         response_data = []
+        now = timezone.now()
         for resp in context["object_list"]:
             # Info needed for table display of individual responses
             this_resp_data = {
@@ -903,6 +973,9 @@ class StudyResponsesList(CanViewStudyResponsesMixin, generic.ListView):
             }
             # Exception - store actual date object for date created
             this_resp_data["response__date_created"] = resp.date_created
+            # Settled responses can no longer have their tallied status changed
+            this_resp_data["response__tally_settled"] = resp.is_tally_settled
+            this_resp_data.update(self.settlement_display(resp, now))
             this_resp_data["child_id_slug"] = (
                 f"{this_resp_data['child__hashed_id']}-{slugify(this_resp_data['child__name'] or '')}"
             )
@@ -940,6 +1013,10 @@ class StudyResponsesList(CanViewStudyResponsesMixin, generic.ListView):
             ]
             response_data.append(this_resp_data)
         context["response_data"] = response_data
+        # Responses created before this never settle; the settlement column shows a dash for them
+        context["tally_settlement_starts_at"] = (
+            settings.ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT
+        )
         context["data_options"] = [col for col in RESPONSE_COLUMNS if col.optional]
         context["can_view_regular_responses"] = self.request.user.has_study_perms(
             StudyPermission.READ_STUDY_RESPONSE_DATA, context["study"]
@@ -967,8 +1044,45 @@ class StudyResponsesList(CanViewStudyResponsesMixin, generic.ListView):
                 study.id, preview_only
             )
             context["response_type_counts"] = get_response_type_counts(study)
+            context["pending_consent_settlement"] = self.pending_consent_settlement(
+                study, now
+            )
 
         return context
+
+    def settlement_display(self, resp, now):
+        """Values for the tally settlement column of the responses table.
+
+        `settlement_sort` orders unsettled responses by time left (soonest first), then settled
+        responses, then responses that are too old to ever settle, then previews. Previews settle
+        too, but researchers can't change their tally, so the table doesn't show their settlement.
+        """
+        if resp.is_preview:
+            return {"response__settlement_sort": 4 * 10**9}
+        if resp.is_tally_settled:
+            return {"response__settlement_sort": 2 * 10**9}
+        if not can_settle(resp.date_created):
+            return {"response__settlement_sort": 3 * 10**9}
+        countdown = settlement_countdown(resp.date_created, now)
+        return {
+            "response__settlement_sort": countdown["seconds_left"],
+            "response__tally_settles_at": countdown["settles_at"],
+            "response__tally_days_left": countdown["days_left"],
+            "response__tally_settles_soon": countdown["soon"],
+        }
+
+    def pending_consent_settlement(self, study, now):
+        """Warning data for pending-consent responses that will settle as tallied, or None."""
+        pending = get_unsettled_pending_consent_tallied(study)
+        if not pending["count"]:
+            return None
+        countdown = settlement_countdown(pending["earliest_date_created"], now)
+        return {
+            "count": pending["count"],
+            "first_settles_at": countdown["settles_at"],
+            "first_days_left": countdown["days_left"],
+            "soon": countdown["soon"],
+        }
 
     def build_video_display_name(self, study_uuid, response_uuid, vid_name):
         """
@@ -1269,7 +1383,16 @@ class StudyResponseSetResearcherFields(
         )
         setattr(response_obj, db_field, value)
         try:
-            response_obj.save()
+            # Write only the edited field, so that this doesn't overwrite changes made to the
+            # response since it was loaded (e.g. new exp_data, or the tally settling).
+            # date_modified is auto_now, but is only updated if it's included here.
+            response_obj.save(update_fields=[db_field, "date_modified"])
+        except ValidationError as e:
+            # e.g. changing the tallied status of a response whose tally has settled
+            return JsonResponse(
+                {"error": " ".join(e.messages)},
+                status=400,
+            )
         except Exception as e:
             logger.exception(
                 f"An error occurred while trying to save researcher-editable response field: {e}"
@@ -1326,10 +1449,22 @@ class StudyResponsesConsentManager(
         # Using a map for arbitrarily structured data - lists and objects that we can't just trivially shove onto
         # data-* properties in HTML
         response_key_value_store = {}
+        now = timezone.now()
 
         paginator = Paginator(responses, RESPONSE_PAGE_SIZE)
         for page_num in paginator.page_range:
             page_of_responses = paginator.page(page_num)
+            # "withdrawn" is a Response model property that's read from the exit frame in exp_data, not a database
+            # column, so .values() can't return it. Get it from the Response objects instead, in one query
+            # per page.
+            withdrawn_by_id = {
+                r.id: r.withdrawn
+                for r in Response.objects.filter(
+                    id__in=[response["id"] for response in page_of_responses]
+                )
+                .select_related("study_type")
+                .only("id", "exp_data", "study_type")
+            }
             # two jobs - generate statistics and populate k/v store.
             for response in page_of_responses:
                 response_json = response_key_value_store[str(response["uuid"])] = {}
@@ -1337,15 +1472,42 @@ class StudyResponsesConsentManager(
                 response["uuid"] = str(response.pop("uuid"))
                 response_json["videos"] = response.pop("videos")
 
+                # Tallied/settlement status for non-preview responses. A researcher override takes
+                # precedence over the system's tallied status, and isn't changed by a consent
+                # ruling.
+                override = response.pop("is_tallied_researcher_override")
+                # Need to use 'is not None' to detect the presence/abscence of a researcher override,
+                # because False is a valid value (meaning 'mark as untallied')
+                response["tally_overridden"] = override is not None
+                # If an override is set, replace is_tallied with that value
+                if override is not None:
+                    response["is_tallied"] = override
+                response["tally_settled"] = response.pop("tally_settled_at") is not None
+                if not (response["is_preview"] or response["tally_settled"]):
+                    if can_settle(response["date_created"]):
+                        response["tally"] = settlement_countdown(
+                            response["date_created"], now
+                        )
+                    # If it's still possible to change the tally status, then add a note
+                    # about how it might be affected by the consent ruling
+                    response["tally_note"] = consent_ruling_tally_note(
+                        response, override
+                    )
+
                 response_json["details"] = {
                     "general": {
+                        "tally_if_accepted": tally_if_accepted(response),
+                        "id": response["id"],
                         "uuid": response["uuid"],
+                        "date_created": str(response["date_created"]),
+                        "completed": response.pop("completed"),
+                        "eligibility": response.get("eligibility") or [],
+                        "withdrawn": withdrawn_by_id[response["id"]],
+                        "is_preview": response["is_preview"],
+                        "sequence": json.dumps(response.pop("sequence")),
                         "global_event_timings": json.dumps(
                             response.pop("global_event_timings")
                         ),
-                        "sequence": json.dumps(response.pop("sequence")),
-                        "completed": json.dumps(response.pop("completed")),
-                        "date_created": str(response["date_created"]),
                     },
                     "participant": {
                         "hashed_id": hash_participant_id(response),

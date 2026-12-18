@@ -6,9 +6,9 @@
                 <div class="row">
                     <div class="col">
                         {% if is_external %}
-                            {% include "studies/responses/_response_count_list.html" with show_headers=True highlight_tallied=False group_title_1="Total" group_tallied=response_type_counts.tallied group_untallied=response_type_counts.untallied %}
+                            {% include "studies/responses/_response_count_list.html" with counts=response_type_counts %}
                         {% else %}
-                            {% include "studies/responses/_response_count_list.html" with show_headers=True highlight_tallied=False group_title_1="Total" group_title_2="(Pending consent judgment)" group_tallied=response_type_counts.tallied group_tallied_pending=response_type_counts.tallied_pending group_untallied=response_type_counts.untallied group_untallied_pending=response_type_counts.untallied_pending %}
+                            {% include "studies/responses/_response_count_list.html" with counts=response_type_counts show_consent_rows=True %}
                         {% endif %}
                     </div>
                 </div>
@@ -19,7 +19,7 @@
 <div class="row mb-3">
     <div class="col">
         <p>
-            This table shows total number of tallied and untallied responses for this study (all preview responses are ignored). {% if not is_external %}The total number of tallied responses includes those with either approved or pending consent judgments. {% endif %}The tallied response count is used to determine if your study has met/exceeded the study's response limit.
+            This table shows total number of tallied and untallied responses for this study (all preview responses are ignored). {% if not is_external %}The totals include responses with approved, pending, and rejected consent judgments. The rows beneath the total show the breakdown by consent judgment. {% endif %}If you've set a response limit for your study, the tallied total value is used to determine whether it has been reached.
         </p>
         <p>
             Because this is an {% if is_external %}external{% else %}internal{% endif %} study, a response is automatically categorized as tallied when:
@@ -35,15 +35,15 @@
         </p>
         {% if not is_external %}
             <p>
-                The values in parentheses show the number of responses out of the total that are still pending consent judgment. These are categorized with the assumption that their consents will be approved. If a tallied response with pending consent turns out <em>not</em> have valid consent, then it will become untallied when you reject the consent, which will decrease the study's tallied response count. Please make sure that you handle any pending consents to keep your tallied count accurate. The remaining responses have approved consents and are available now to view and download.
+                <strong>Responses that are pending consent judgment are treated as though their consents will be approved.</strong> If a tallied response with pending consent turns out <em>not</em> have valid consent, then it will become untallied when you reject the consent, which will decrease the study's tallied response count. Please handle any pending consents to keep your tallied count accurate, and to prevent a pending response with an incorrect tally status from becoming settled after the 2-week window. Responses with rejected consent are automatically untallied, unless they settled as tallied before their consent was rejected or a researcher explicitly marked them as tallied (see below).
             </p>
         {% endif %}
         <p>
-            You can override the automatic tallied/untallied categorization on the Individual Responses page.
+            <strong>You can override the automatic tally status on the Individual Responses page, and this researcher-override value will take precedence over any of the other criteria</strong>{% if is_external %}.{% else %}, including the response's consent judgment.{% endif %}
             {% if is_external %}
                 Responses are categorized with the assumption that, when a family clicks the button to participate or schedule a time to participate, they will complete the study. You may need to change tallied responses to untallied when a family clicks this button but does not actually complete the experiment or schedule a synchronous session.
             {% else %}
-                You may find that some untallied responses should be changed to tallied, for instance, because the participant finished most of the study but missed the last trial, so their session was marked as incomplete. However, changing a response from tallied to untallied should be relatively rare. Tallied responses do not need to be analyzeable in your research, for instance, because the child was fussy or inattentive.
+                You may decide to change an untallied response to tallied, for instance, because the participant finished most of the study but missed the last trial, so their session was marked as incomplete. However, changing a response from tallied to untallied should be relatively rare. Tallied responses do not need to be analyzeable in your research, for instance, because the child was fussy or inattentive.
             {% endif %}
             Responses should be tallied if they meet the criteria above and the family participated in good faith.
         </p>

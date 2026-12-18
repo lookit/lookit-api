@@ -83,6 +83,44 @@ input.tallied-checkbox:disabled + span .icon-tallied-xmark {
   fill: lightgray;
   cursor: not-allowed; }
 
+input.tallied-checkbox.tally-settled:disabled:checked + span .icon-tallied-check {
+  color: var(--bs-success);
+  fill: var(--bs-success); }
+
+input.tallied-checkbox.tally-settled:disabled:not(:checked) + span .icon-tallied-xmark {
+  color: #ff5f5c;
+  fill: #ff5f5c; }
+
+.icon-settled-lock {
+  fill: currentColor;
+  vertical-align: -2px; }
+
+#individualResponsesTable th,
+#individualResponsesTable td {
+  text-align: left; }
+
+.settles-soon {
+  color: #a96700; }
+
+#individualResponsesTable tr.selected .settles-soon,
+#list-of-responses .response-option.active .settles-soon {
+  color: #ffdda7; }
+
+#list-of-responses .response-option:not(.active).list-group-item-success .settles-soon,
+#list-of-responses .response-option:not(.active).list-group-item-warning .settles-soon,
+#list-of-responses .response-option:not(.active).list-group-item-danger .settles-soon {
+  color: #8f5800; }
+
+.consent-tally-status .icon-tallied-check,
+.consent-tally-status .icon-tallied-xmark {
+  height: 1em;
+  width: 1em;
+  vertical-align: -2px; }
+
+#list-of-responses .response-option.active .icon-tallied-check,
+#list-of-responses .response-option.active .icon-tallied-xmark {
+  filter: brightness(1.5); }
+
 tr.selected input.tallied-checkbox:checked + span .icon-tallied-check,
 tr.selected input.tallied-checkbox:not(:checked) + span .icon-tallied-xmark {
   filter: brightness(1.5); }
@@ -128,6 +166,23 @@ div.response-status-container {
   border-radius: inherit;
   pointer-events: none;
   animation: cardHighlightBg 1.2s ease; }
+
+#response-info-container .session-data-tables {
+  overflow-x: auto; }
+
+#response-info-container .session-data-table {
+  min-width: 60rem;
+  table-layout: fixed; }
+  #response-info-container .session-data-table .session-data-col-id {
+    width: 7rem; }
+  #response-info-container .session-data-table .session-data-col-uuid {
+    width: 22rem; }
+  #response-info-container .session-data-table td {
+    overflow-wrap: break-word; }
+    #response-info-container .session-data-table td.list-group-item-success {
+      background-color: #d1e7dd; }
+    #response-info-container .session-data-table td.list-group-item-danger {
+      background-color: #ffdfde; }
 
 progress.study-progress {
   --study-progress-color: var(--bs-info);

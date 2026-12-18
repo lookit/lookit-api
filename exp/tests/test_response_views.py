@@ -8,9 +8,12 @@ import tempfile
 import uuid
 import zipfile
 from unittest.mock import MagicMock, patch
+from zoneinfo import ZoneInfo
 
+from django.conf import settings
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone as django_timezone
 from django.utils.http import urlencode
 from django_dynamic_fixture import G
 
@@ -19,7 +22,9 @@ from accounts.models import Child, DemographicData, User
 from accounts.utils import hash_id
 from exp.views.responses import (
     StudyResponseSetResearcherFields,
+    consent_ruling_tally_note,
     get_frame_data,
+    tally_if_accepted,
     write_overview_to_temp_file,
 )
 from exp.views.responses_data import RESPONSE_COLUMNS
@@ -28,6 +33,9 @@ from studies.queries import (
     get_response_type_counts_external,
     get_summary_statistics_external,
 )
+
+# A tally settlement start date early enough for every response in these tests to settle
+SETTLEMENT_STARTED = datetime.datetime(2020, 1, 1, tzinfo=datetime.timezone.utc)
 
 
 class Force2FAClient(Client):
@@ -2072,6 +2080,85 @@ class ResponseViewResearcherUpdateFieldsTestCase(TestCase):
             resp.json()["error"],
         )
 
+    def test_is_tallied_on_settled_response_returns_400_not_500(self):
+        """Changing the tallied status of a settled response is refused with a readable error."""
+        self.client.force_login(self.study_admin)
+        url = reverse(
+            "exp:study-responses-researcher-update", kwargs={"pk": self.study.pk}
+        )
+        Response.objects.filter(pk=self.response.pk).update(
+            tally_settled_at=django_timezone.now()
+        )
+        data = {"responseId": self.response.id, "field": "is_tallied", "value": False}
+        resp = self.client.post(url, json.dumps(data), content_type="application/json")
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("has settled", resp.json()["error"])
+        self.assertIsNone(
+            Response.objects.get(pk=self.response.pk).is_tallied_researcher_override
+        )
+
+    def test_other_researcher_fields_still_editable_on_settled_response(self):
+        """Settlement freezes only the tallied status, not the other researcher fields."""
+        self.client.force_login(self.study_admin)
+        url = reverse(
+            "exp:study-responses-researcher-update", kwargs={"pk": self.study.pk}
+        )
+        Response.objects.filter(pk=self.response.pk).update(
+            tally_settled_at=django_timezone.now()
+        )
+        data = {
+            "responseId": self.response.id,
+            "field": "researcher_star",
+            "value": True,
+        }
+        resp = self.client.post(url, json.dumps(data), content_type="application/json")
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(Response.objects.get(pk=self.response.pk).researcher_star)
+
+    def test_update_does_not_overwrite_changes_made_since_response_was_loaded(self):
+        """Editing one field leaves alone any other fields that changed in the DB after the view
+        loaded the response, including the settled tallied status."""
+        self.client.force_login(self.study_admin)
+        url = reverse(
+            "exp:study-responses-researcher-update", kwargs={"pk": self.study.pk}
+        )
+        before = Response.objects.get(pk=self.response.pk)
+        settled_at = django_timezone.now()
+        new_exp_data = {"0-new-frame": {"answer": "saved during the edit"}}
+        original_check = Response._settled_state_in_db
+
+        def check_then_change_row(response):
+            # Change the row right after save() has checked whether the response is settled.
+            settled = original_check(response)
+            Response.objects.filter(pk=response.pk).update(
+                tally_settled_at=settled_at,
+                is_tallied=not before.is_tallied,
+                exp_data=new_exp_data,
+            )
+            return settled
+
+        data = {
+            "responseId": self.response.id,
+            "field": "researcher_star",
+            "value": True,
+        }
+        with patch.object(
+            Response, "_settled_state_in_db", autospec=True
+        ) as mock_check:
+            mock_check.side_effect = check_then_change_row
+            resp = self.client.post(
+                url, json.dumps(data), content_type="application/json"
+            )
+        self.assertEqual(resp.status_code, 200)
+        mock_check.assert_called_once()
+
+        updated = Response.objects.get(pk=self.response.pk)
+        self.assertTrue(updated.researcher_star)
+        self.assertGreater(updated.date_modified, before.date_modified)
+        self.assertEqual(updated.tally_settled_at, settled_at)
+        self.assertEqual(updated.is_tallied, not before.is_tallied)
+        self.assertEqual(updated.exp_data, new_exp_data)
+
     @patch("studies.models.send_mail")
     def test_set_tallied_true_pauses_active_study_and_returns_reached_max_message(
         self, mock_send_mail
@@ -2389,6 +2476,7 @@ class ResponseConditionsColumnTestCase(TestCase):
 
 @override_settings(CELERY_TASK_ALWAYS_EAGER=True)
 @override_settings(CELERY_TASK_EAGER_PROPAGATES=False)
+@override_settings(ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT=SETTLEMENT_STARTED)
 class StudyResponsesConsentManagerMaxResponsesTestCase(TestCase):
     """Tests for max_responses behavior triggered via the consent manager view."""
 
@@ -2492,6 +2580,256 @@ class StudyResponsesConsentManagerMaxResponsesTestCase(TestCase):
         self.study.refresh_from_db()
         self.assertTrue(self.study.has_reached_max_responses)
         self.assertEqual(self.study.state, "paused")
+
+    def _get_consent_manager(self):
+        self.client.force_login(self.researcher)
+        return self.client.get(
+            reverse("exp:study-responses-consent-manager", kwargs={"pk": self.study.pk})
+        )
+
+    def test_consent_manager_shows_tally_and_settlement_status(self):
+        """Each non-preview response shows its tallied status, and when it settles."""
+        settled, unsettled = Response.objects.filter(study=self.study)
+        Response.objects.filter(pk=settled.pk).update(
+            tally_settled_at=django_timezone.now()
+        )
+        # 13 days into the 14-day window, so it settles within SETTLES_SOON_DAYS
+        Response.objects.filter(pk=unsettled.pk).update(
+            date_created=django_timezone.now() - datetime.timedelta(days=13)
+        )
+        preview = G(
+            Response,
+            child=self.child,
+            study=self.study,
+            study_type=self.study.study_type,
+            is_preview=True,
+            completed_consent_frame=True,
+        )
+
+        http_response = self._get_consent_manager()
+
+        rows = {r["id"]: r for r in http_response.context["loaded_responses"]}
+        self.assertTrue(rows[settled.pk]["tally_settled"])
+        self.assertNotIn("tally", rows[settled.pk])
+        self.assertFalse(rows[unsettled.pk]["tally_settled"])
+        self.assertTrue(rows[unsettled.pk]["tally"]["soon"])
+        self.assertNotIn("tally", rows[preview.pk])
+        page = http_response.content.decode()
+        # One status line per non-preview response
+        self.assertEqual(page.count('class="consent-tally-status"'), 2)
+        self.assertEqual(page.count("icon-tallied-check d-inline"), 2)
+        self.assertEqual(page.count("icon-lock-closed"), 1)
+        self.assertEqual(page.count("icon-lock-open"), 1)
+        self.assertEqual(page.count("settles-soon"), 1)
+
+    def test_consent_manager_response_from_before_settlement_started(self):
+        """A response that will never settle shows its tallied status and the effect of a
+        ruling, but nothing about settlement."""
+        old, new = Response.objects.filter(study=self.study)
+        now = django_timezone.now()
+        Response.objects.filter(pk=old.pk).update(
+            date_created=now - datetime.timedelta(days=13)
+        )
+        with override_settings(
+            ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT=now - datetime.timedelta(days=1)
+        ):
+            http_response = self._get_consent_manager()
+        rows = {r["id"]: r for r in http_response.context["loaded_responses"]}
+        self.assertNotIn("tally", rows[old.pk])
+        self.assertIn("tally", rows[new.pk])
+        page = http_response.content.decode()
+        self.assertEqual(page.count('class="consent-tally-status"'), 2)
+        self.assertEqual(page.count("icon-lock-open"), 1)
+        self.assertEqual(page.count(self.REJECT_WARNING), 2)
+
+    def test_consent_manager_shows_no_settlement_before_the_start_date(self):
+        with override_settings(
+            ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT=django_timezone.now()
+            + datetime.timedelta(days=1)
+        ):
+            page = self._get_consent_manager().content.decode()
+        self.assertEqual(page.count('class="consent-tally-status"'), 2)
+        self.assertEqual(page.count(self.REJECT_WARNING), 2)
+        self.assertNotIn("icon-lock", page)
+        self.assertNotRegex(page, r"(?i)\bsettle")
+
+    SETTLED_WARNING = "Changing the consent ruling will not change this status."
+    REJECT_WARNING = "Rejecting this consent will automatically mark it as untallied."
+    OVERRIDE_WARNING = "Marked as tallied by a researcher."
+
+    def _reject(self, response):
+        self.client.force_login(self.researcher)
+        self.client.post(
+            reverse(
+                "exp:study-responses-consent-manager", kwargs={"pk": self.study.pk}
+            ),
+            {"comments": json.dumps({}), "rejected": str(response.uuid)},
+        )
+        response.refresh_from_db()
+
+    def test_consent_manager_warns_rejecting_untallies_unsettled_response(self):
+        """The warning on a tallied, unsettled response is true: rejecting untallies it."""
+        page = self._get_consent_manager().content.decode()
+        self.assertEqual(page.count(self.REJECT_WARNING), 2)
+        self.assertNotIn(self.SETTLED_WARNING, page)
+
+        self._reject(self.tallied_response)
+
+        self.assertFalse(self.tallied_response.effective_is_tallied)
+
+    def test_consent_manager_warns_ruling_wont_change_settled_response(self):
+        """The warning on a settled response is true: rejecting leaves it tallied."""
+        Response.objects.filter(pk=self.tallied_response.pk).update(
+            tally_settled_at=django_timezone.now()
+        )
+        page = self._get_consent_manager().content.decode()
+        self.assertEqual(page.count(self.SETTLED_WARNING), 1)
+        self.assertEqual(page.count(self.REJECT_WARNING), 1)
+
+        self._reject(self.tallied_response)
+
+        self.assertTrue(self.tallied_response.effective_is_tallied)
+
+    def test_consent_manager_shows_researcher_override_as_tallied_status(self):
+        """A researcher override sets the status shown, and rejecting doesn't change it."""
+        overridden, untallied = Response.objects.filter(study=self.study)
+        Response.objects.filter(pk=overridden.pk).update(
+            is_tallied=False, is_tallied_researcher_override=True
+        )
+        Response.objects.filter(pk=untallied.pk).update(
+            is_tallied=True, is_tallied_researcher_override=False
+        )
+        http_response = self._get_consent_manager()
+        rows = {r["id"]: r for r in http_response.context["loaded_responses"]}
+        self.assertTrue(rows[overridden.pk]["is_tallied"])
+        self.assertFalse(rows[untallied.pk]["is_tallied"])
+        page = http_response.content.decode()
+        self.assertEqual(page.count(self.OVERRIDE_WARNING), 1)
+        self.assertNotIn(self.REJECT_WARNING, page)
+
+        self._reject(overridden)
+
+        self.assertTrue(overridden.effective_is_tallied)
+
+    ACCEPT_NOTE = "Accepting this consent, or reverting it to pending, will automatically mark it as tallied."
+
+    def test_consent_manager_notes_accepting_tallies_rejected_response(self):
+        """The note on a rejected, unsettled response is true: accepting tallies it again."""
+        self._reject(self.tallied_response)
+        self.assertFalse(self.tallied_response.is_tallied)
+        page = self._get_consent_manager().content.decode()
+        self.assertEqual(page.count(self.ACCEPT_NOTE), 1)
+
+        self.client.post(
+            reverse(
+                "exp:study-responses-consent-manager", kwargs={"pk": self.study.pk}
+            ),
+            {"comments": json.dumps({}), "accepted": str(self.tallied_response.uuid)},
+        )
+        self.tallied_response.refresh_from_db()
+
+        self.assertTrue(self.tallied_response.is_tallied)
+
+    def test_consent_ruling_tally_note_for_untallied_responses(self):
+        """Untallied responses that a ruling can't tally say why."""
+        base = {
+            "is_tallied": False,
+            "completed": True,
+            "eligibility": ["Eligible"],
+            "current_ruling": "rejected",
+        }
+        cases = [
+            ({}, None, "accept_tallies"),
+            ({}, False, "override_untallied"),
+            ({"completed": False}, None, "incomplete"),
+            ({"eligibility": ["Ineligible_TooOld"]}, None, "ineligible"),
+            ({"eligibility": []}, None, "accept_tallies"),
+            ({"current_ruling": "pending"}, None, None),
+            (
+                {"is_tallied": True, "current_ruling": "accepted"},
+                None,
+                "reject_untallies",
+            ),
+            ({"is_tallied": True}, True, "override_tallied"),
+        ]
+        for changes, override, expected in cases:
+            with self.subTest(changes=changes, override=override):
+                self.assertEqual(
+                    consent_ruling_tally_note({**base, **changes}, override), expected
+                )
+
+    def test_consent_manager_session_data_includes_response_status_fields(self):
+        """Session Data has the response's ID and the fields coloured on the Responses page."""
+        Response.objects.filter(pk=self.tallied_response.pk).update(
+            eligibility=["Ineligible_TooOld"]
+        )
+        store = json.loads(
+            self._get_consent_manager().context["response_key_value_store"]
+        )
+        general = store[str(self.tallied_response.uuid)]["details"]["general"]
+
+        self.assertEqual(general["id"], self.tallied_response.id)
+        self.assertEqual(general["eligibility"], ["Ineligible_TooOld"])
+        self.assertIs(general["completed"], True)
+        self.assertIs(general["withdrawn"], False)
+        self.assertIs(general["is_preview"], False)
+        # Ineligible, so it wouldn't be tallied even with an accepted consent
+        self.assertEqual(
+            general["tally_if_accepted"], {"tallied": False, "reason": None}
+        )
+
+    def test_tally_if_accepted(self):
+        """Whether a response would be tallied with an accepted or pending consent."""
+        base = {
+            "is_preview": False,
+            "tally_overridden": False,
+            "tally_settled": False,
+            "is_tallied": False,
+            "completed": True,
+            "eligibility": ["Eligible"],
+        }
+        cases = [
+            ({}, {"tallied": True, "reason": None}),  # e.g. tallied once un-rejected
+            ({"eligibility": []}, {"tallied": True, "reason": None}),
+            ({"completed": False}, {"tallied": False, "reason": None}),
+            (
+                {"eligibility": ["Ineligible_TooOld"]},
+                {"tallied": False, "reason": None},
+            ),
+            ({"is_preview": True}, {"tallied": False, "reason": "preview"}),
+            (
+                {"tally_overridden": True, "completed": False, "is_tallied": True},
+                {"tallied": True, "reason": "researcher override"},
+            ),
+            (
+                {"tally_overridden": True, "is_tallied": False},
+                {"tallied": False, "reason": "researcher override"},
+            ),
+            ({"tally_settled": True}, {"tallied": False, "reason": "settled"}),
+            (
+                {"tally_settled": True, "is_tallied": True, "completed": False},
+                {"tallied": True, "reason": "settled"},
+            ),
+        ]
+        for changes, expected in cases:
+            with self.subTest(changes=changes):
+                self.assertEqual(tally_if_accepted({**base, **changes}), expected)
+
+    def test_consent_manager_shows_tally_status_without_response_limit(self):
+        """Tallied status is shown for every study, with or without a response limit."""
+        self.study.max_responses = None
+        self.study.save()
+
+        response = self._get_consent_manager()
+        page = response.content.decode()
+
+        self.assertIn("consent-tally-status", page)
+        self.assertIn('data-field="tally_if_accepted"', page)
+        store = json.loads(response.context["response_key_value_store"])
+        general = store[str(self.tallied_response.uuid)]["details"]["general"]
+        self.assertEqual(
+            general["tally_if_accepted"], {"tallied": True, "reason": None}
+        )
 
 
 @override_settings(CELERY_TASK_ALWAYS_EAGER=True)
@@ -2612,6 +2950,7 @@ class ResponseCountHelperFunctionTests(TestCase):
 
 @override_settings(CELERY_TASK_ALWAYS_EAGER=True)
 @override_settings(CELERY_TASK_EAGER_PROPAGATES=False)
+@override_settings(ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT=SETTLEMENT_STARTED)
 class ResponseCountContextDataTests(TestCase):
     """Tests for response count context data across 4 study type × max_responses conditions.
 
@@ -2834,13 +3173,15 @@ class ResponseCountContextDataTests(TestCase):
         # tallied
         self.assertEqual(counts["tallied_approved"], 2)
         self.assertEqual(counts["tallied_pending"], 1)
-        self.assertEqual(counts["tallied"], 3)  # tallied_approved + tallied_pending
+        self.assertEqual(
+            counts["tallied"], 3
+        )  # tallied_approved + tallied_pending + tallied_rejected
         # untallied
         self.assertEqual(counts["untallied_approved"], 1)
         self.assertEqual(counts["untallied_pending"], 0)
         self.assertEqual(
-            counts["untallied"], 1
-        )  # untallied_approved + untallied_pending
+            counts["untallied"], 3
+        )  # untallied_approved + untallied_pending + untallied_rejected
         # preview
         self.assertEqual(counts["preview_approved"], 1)
         self.assertEqual(counts["preview_pending"], 3)
@@ -2855,6 +3196,8 @@ class ResponseCountContextDataTests(TestCase):
         )  # preview_pending + tallied_pending + untallied_pending
         # rejected
         self.assertEqual(counts["preview_rejected"], 0)
+        self.assertEqual(counts["tallied_rejected"], 0)
+        self.assertEqual(counts["untallied_rejected"], 2)
         self.assertEqual(counts["nonpreview_rejected"], 2)
         self.assertEqual(
             counts["total_rejected"], 2
@@ -2882,13 +3225,15 @@ class ResponseCountContextDataTests(TestCase):
         # tallied
         self.assertEqual(counts["tallied_approved"], 2)
         self.assertEqual(counts["tallied_pending"], 1)
-        self.assertEqual(counts["tallied"], 3)  # tallied_approved + tallied_pending
+        self.assertEqual(
+            counts["tallied"], 3
+        )  # tallied_approved + tallied_pending + tallied_rejected
         # untallied
         self.assertEqual(counts["untallied_approved"], 1)
         self.assertEqual(counts["untallied_pending"], 0)
         self.assertEqual(
-            counts["untallied"], 1
-        )  # untallied_approved + untallied_pending
+            counts["untallied"], 3
+        )  # untallied_approved + untallied_pending + untallied_rejected
         # preview
         self.assertEqual(counts["preview_approved"], 1)
         self.assertEqual(counts["preview_pending"], 3)
@@ -2903,6 +3248,8 @@ class ResponseCountContextDataTests(TestCase):
         )  # preview_pending + tallied_pending + untallied_pending
         # rejected
         self.assertEqual(counts["preview_rejected"], 0)
+        self.assertEqual(counts["tallied_rejected"], 0)
+        self.assertEqual(counts["untallied_rejected"], 2)
         self.assertEqual(counts["nonpreview_rejected"], 2)
         self.assertEqual(
             counts["total_rejected"], 2
@@ -2964,13 +3311,15 @@ class ResponseCountContextDataTests(TestCase):
         # tallied
         self.assertEqual(counts["tallied_approved"], 2)
         self.assertEqual(counts["tallied_pending"], 1)
-        self.assertEqual(counts["tallied"], 3)  # tallied_approved + tallied_pending
+        self.assertEqual(
+            counts["tallied"], 3
+        )  # tallied_approved + tallied_pending + tallied_rejected
         # untallied
         self.assertEqual(counts["untallied_approved"], 1)
         self.assertEqual(counts["untallied_pending"], 0)
         self.assertEqual(
-            counts["untallied"], 1
-        )  # untallied_approved + untallied_pending
+            counts["untallied"], 3
+        )  # untallied_approved + untallied_pending + untallied_rejected
         # preview
         self.assertEqual(counts["preview_approved"], 1)
         self.assertEqual(counts["preview_pending"], 3)
@@ -2985,6 +3334,8 @@ class ResponseCountContextDataTests(TestCase):
         )  # preview_pending + tallied_pending + untallied_pending
         # rejected
         self.assertEqual(counts["preview_rejected"], 0)
+        self.assertEqual(counts["tallied_rejected"], 0)
+        self.assertEqual(counts["untallied_rejected"], 2)
         self.assertEqual(counts["nonpreview_rejected"], 2)
         self.assertEqual(
             counts["total_rejected"], 2
@@ -3040,7 +3391,7 @@ class ResponseCountContextDataTests(TestCase):
         # counts are unchanged from the base fixture
         self.assertEqual(counts["tallied"], 3)
         self.assertEqual(counts["untallied_pending"], 0)
-        self.assertEqual(counts["untallied"], 1)
+        self.assertEqual(counts["untallied"], 3)
         self.assertEqual(counts["preview_pending"], 3)
         self.assertEqual(counts["total_pending"], 4)
         self.assertEqual(counts["total"], 10)
@@ -3050,6 +3401,52 @@ class ResponseCountContextDataTests(TestCase):
         self.assertEqual(counts["total_pending"], stats["pending"])
         self.assertEqual(counts["total_rejected"], stats["rejected"])
         self.assertEqual(counts["total"], stats["total"])
+
+    def test_rejected_response_marked_as_tallied_counts_as_tallied(self):
+        """A rejected response that a researcher marked as tallied counts towards the tallied
+        total, which then matches the study's tallied response count (used for its limit)."""
+        study = self.internal_with_max
+        rejected = (
+            study.responses.filter(is_preview=False, consent_rulings__action="rejected")
+            .distinct()
+            .first()
+        )
+        Response.objects.filter(pk=rejected.pk).update(
+            is_tallied_researcher_override=True
+        )
+        self.client.force_login(self.researcher)
+        http_response = self.client.get(
+            reverse("exp:study-responses-count-summary", kwargs={"pk": study.pk})
+        )
+        counts = http_response.context["response_type_counts"]
+        self.assertEqual(counts["tallied_rejected"], 1)
+        self.assertEqual(counts["untallied_rejected"], 1)
+        self.assertEqual(counts["tallied"], 4)
+        self.assertEqual(counts["untallied"], 2)
+        self.assertEqual(counts["tallied"], study.tallied_response_count)
+        # The count summary table has a row for each consent judgment, including 0s
+        page = re.sub(r"\s+", " ", http_response.content.decode())
+        rows = re.findall(
+            r'<th scope="row"[^>]*>([^<]+)</th> <td[^>]*>(\d+)</td> <td[^>]*>(\d+)</td>',
+            page,
+        )
+        self.assertEqual(
+            rows,
+            [
+                ("Total", "4", "2"),
+                ("Approved consent", "2", "1"),
+                ("Pending consent judgment", "1", "0"),
+                ("Rejected consent", "1", "1"),
+            ],
+        )
+        # The summary box on the response pages
+        page = self.client.get(
+            reverse("exp:study-responses-list", kwargs={"pk": study.pk})
+        ).content.decode()
+        self.assertIn(
+            'Rejected consent: </span>2 responses (<span id="count-tallied-rejected">1</span> tallied)',
+            page,
+        )
 
     def test_count_summary_external_summary_statistics(self):
         ctx = self._get_count_summary_context(self.external_with_max)
@@ -3070,13 +3467,15 @@ class ResponseCountContextDataTests(TestCase):
         # tallied
         self.assertEqual(counts["tallied_approved"], 2)
         self.assertEqual(counts["tallied_pending"], 1)
-        self.assertEqual(counts["tallied"], 3)  # tallied_approved + tallied_pending
+        self.assertEqual(
+            counts["tallied"], 3
+        )  # tallied_approved + tallied_pending + tallied_rejected
         # untallied
         self.assertEqual(counts["untallied_approved"], 1)
         self.assertEqual(counts["untallied_pending"], 0)
         self.assertEqual(
-            counts["untallied"], 1
-        )  # untallied_approved + untallied_pending
+            counts["untallied"], 3
+        )  # untallied_approved + untallied_pending + untallied_rejected
         # preview
         self.assertEqual(counts["preview_approved"], 1)
         self.assertEqual(counts["preview_pending"], 3)
@@ -3091,6 +3490,8 @@ class ResponseCountContextDataTests(TestCase):
         )  # preview_pending + tallied_pending + untallied_pending
         # rejected
         self.assertEqual(counts["preview_rejected"], 0)
+        self.assertEqual(counts["tallied_rejected"], 0)
+        self.assertEqual(counts["untallied_rejected"], 2)
         self.assertEqual(counts["nonpreview_rejected"], 2)
         self.assertEqual(
             counts["total_rejected"], 2
@@ -3120,13 +3521,15 @@ class ResponseCountContextDataTests(TestCase):
         # tallied
         self.assertEqual(counts["tallied_approved"], 2)
         self.assertEqual(counts["tallied_pending"], 1)
-        self.assertEqual(counts["tallied"], 3)  # tallied_approved + tallied_pending
+        self.assertEqual(
+            counts["tallied"], 3
+        )  # tallied_approved + tallied_pending + tallied_rejected
         # untallied
         self.assertEqual(counts["untallied_approved"], 1)
         self.assertEqual(counts["untallied_pending"], 0)
         self.assertEqual(
-            counts["untallied"], 1
-        )  # untallied_approved + untallied_pending
+            counts["untallied"], 3
+        )  # untallied_approved + untallied_pending + untallied_rejected
         # preview
         self.assertEqual(counts["preview_approved"], 1)
         self.assertEqual(counts["preview_pending"], 3)
@@ -3141,6 +3544,8 @@ class ResponseCountContextDataTests(TestCase):
         )  # preview_pending + tallied_pending + untallied_pending
         # rejected
         self.assertEqual(counts["preview_rejected"], 0)
+        self.assertEqual(counts["tallied_rejected"], 0)
+        self.assertEqual(counts["untallied_rejected"], 2)
         self.assertEqual(counts["nonpreview_rejected"], 2)
         self.assertEqual(
             counts["total_rejected"], 2
@@ -3171,6 +3576,287 @@ class ResponseCountContextDataTests(TestCase):
         ctx = self._get_demographics_context(self.external_with_max)
         self.assertEqual(ctx["summary_statistics"]["total_responses"], 4)
         self.assertEqual(ctx["summary_statistics"]["total_children"], 1)
+
+    # Tally settlement column and pending-consent warning
+
+    def test_responses_list_rows_show_time_left_until_settlement(self):
+        """Unsettled rows carry the days left; settled and preview rows sort after them."""
+        study = self.internal_with_max
+        settled = study.consented_responses.filter(is_preview=False).first()
+        Response.objects.filter(pk=settled.pk).update(
+            tally_settled_at=django_timezone.now()
+        )
+        rows = {
+            r["response__id"]: r
+            for r in self._get_responses_list_context(study)["response_data"]
+        }
+        settled_row = rows.pop(str(settled.pk))
+        self.assertTrue(settled_row["response__tally_settled"])
+        self.assertNotIn("response__tally_days_left", settled_row)
+        open_rows = [r for r in rows.values() if not r["response__is_preview"]]
+        self.assertTrue(open_rows)
+        for row in open_rows:
+            # Created just now, so the full 14-day window is left
+            self.assertEqual(row["response__tally_days_left"], 14)
+            self.assertFalse(row["response__tally_settles_soon"])
+            self.assertLess(
+                row["response__settlement_sort"],
+                settled_row["response__settlement_sort"],
+            )
+        preview_row = next(r for r in rows.values() if r["response__is_preview"])
+        self.assertNotIn("response__tally_days_left", preview_row)
+        self.assertGreater(
+            preview_row["response__settlement_sort"],
+            settled_row["response__settlement_sort"],
+        )
+
+    def test_responses_list_settlement_column_shows_no_lock_for_previews(self):
+        """Researchers can't change a preview's tally, so even a settled preview has no lock."""
+        study = self.internal_with_max
+        preview = study.consented_responses.filter(is_preview=True).first()
+        settled = study.consented_responses.filter(is_preview=False).first()
+        Response.objects.filter(pk__in=[preview.pk, settled.pk]).update(
+            tally_settled_at=django_timezone.now()
+        )
+        self.client.force_login(self.researcher)
+        page = self.client.get(
+            reverse("exp:study-responses-list", kwargs={"pk": study.pk})
+        ).content.decode()
+        self.assertEqual(page.count('data-filter="Settled"'), 1)
+        self.assertEqual(
+            page.count('data-filter="Not settled"'),
+            study.consented_responses.filter(is_preview=False).count() - 1,
+        )
+        self.assertEqual(
+            page.count("icon-lock-closed") + page.count("icon-lock-open"),
+            study.consented_responses.filter(is_preview=False).count(),
+        )
+
+    def test_responses_list_overdue_response_settles_at_the_next_run(self):
+        """A response past its window that hasn't settled yet settles at the next nightly run,
+        not on a date in the past."""
+        study = self.internal_with_max
+        response_obj = study.consented_responses.filter(is_preview=False).first()
+        Response.objects.filter(pk=response_obj.pk).update(
+            date_created=django_timezone.now() - datetime.timedelta(days=60)
+        )
+        now = django_timezone.now()
+        row = next(
+            r
+            for r in self._get_responses_list_context(study)["response_data"]
+            if r["response__id"] == str(response_obj.pk)
+        )
+        self.assertGreater(row["response__tally_settles_at"], now)
+        self.assertLessEqual(
+            row["response__tally_settles_at"], now + datetime.timedelta(days=1)
+        )
+        self.assertEqual(row["response__tally_days_left"], 0)
+        self.assertTrue(row["response__tally_settles_soon"])
+
+    def test_responses_list_flags_responses_about_to_settle(self):
+        study = self.internal_with_max
+        response_obj = study.consented_responses.filter(is_preview=False).first()
+        Response.objects.filter(pk=response_obj.pk).update(
+            date_created=django_timezone.now() - datetime.timedelta(days=12)
+        )
+        row = next(
+            r
+            for r in self._get_responses_list_context(study)["response_data"]
+            if r["response__id"] == str(response_obj.pk)
+        )
+        self.assertLess(row["response__tally_days_left"], 3)
+        self.assertTrue(row["response__tally_settles_soon"])
+
+    def test_responses_list_shows_tally_without_response_limit(self):
+        """Tallied status is shown for every study, with or without a response limit."""
+        self.client.force_login(self.researcher)
+        for study in (
+            self.internal_with_max,
+            self.internal_no_max,
+            self.external_with_max,
+            self.external_no_max,
+        ):
+            with self.subTest(study=study.name):
+                page = self.client.get(
+                    reverse("exp:study-responses-list", kwargs={"pk": study.pk})
+                ).content.decode()
+                self.assertIn('id="filter-tallied-status"', page)
+                self.assertIn('id="tallyConfirmModal"', page)
+                self.assertIn('id="count-tallied"', page)
+
+    def test_responses_list_settlement_column_for_every_study(self):
+        self.client.force_login(self.researcher)
+        for study in (
+            self.internal_with_max,
+            self.internal_no_max,
+            self.external_with_max,
+            self.external_no_max,
+        ):
+            with self.subTest(study=study.name):
+                page = self.client.get(
+                    reverse("exp:study-responses-list", kwargs={"pk": study.pk})
+                )
+                self.assertIn('id="filter-settlement-status"', page.content.decode())
+
+    def test_responses_list_external_settlement_column(self):
+        """External studies (no consent review) get the same settlement column and status box
+        as internal ones."""
+        study = self.external_with_max
+        responses = study.responses.filter(is_preview=False).order_by("pk")
+        settled, about_to_settle = responses[0], responses[1]
+        Response.objects.filter(pk=settled.pk).update(
+            tally_settled_at=django_timezone.now()
+        )
+        Response.objects.filter(pk=about_to_settle.pk).update(
+            date_created=django_timezone.now() - datetime.timedelta(days=13)
+        )
+        ctx = self._get_responses_list_context(study)
+        rows = {r["response__id"]: r for r in ctx["response_data"]}
+        self.assertTrue(rows[str(settled.pk)]["response__tally_settled"])
+        self.assertTrue(rows[str(about_to_settle.pk)]["response__tally_settles_soon"])
+        # Nothing awaits consent review in an external study
+        self.assertNotIn("pending_consent_settlement", ctx)
+        page = self.client.get(
+            reverse("exp:study-responses-list", kwargs={"pk": study.pk})
+        ).content.decode()
+        nonpreview_count = responses.count()
+        self.assertEqual(page.count('data-filter="Settled"'), 1)
+        self.assertEqual(page.count('data-filter="Not settled"'), nonpreview_count - 1)
+        self.assertEqual(page.count("settles-soon"), 1)
+        # One status box per response, with the settled one locked
+        self.assertIn(
+            "The tallied status of this response has settled and can no longer be changed.",
+            page,
+        )
+        self.assertEqual(
+            page.count("Change tallied status of this response"), nonpreview_count - 1
+        )
+
+    def test_responses_list_warns_about_pending_consent_responses(self):
+        """The tallied pending-consent response isn't in the table, so the page warns about it."""
+        ctx = self._get_responses_list_context(self.internal_with_max)
+        warning = ctx["pending_consent_settlement"]
+        self.assertEqual(warning["count"], 1)
+        self.assertEqual(warning["first_days_left"], 14)
+        self.assertFalse(warning["soon"])
+
+    def test_responses_list_pending_consent_warning_never_gives_a_past_date(self):
+        self.internal_with_max.responses.update(
+            date_created=django_timezone.now() - datetime.timedelta(days=60)
+        )
+        now = django_timezone.now()
+        warning = self._get_responses_list_context(self.internal_with_max)[
+            "pending_consent_settlement"
+        ]
+        self.assertGreater(warning["first_settles_at"], now)
+        self.assertEqual(warning["first_days_left"], 0)
+        self.assertTrue(warning["soon"])
+
+    def test_responses_list_no_pending_consent_warning_once_settled(self):
+        self.internal_with_max.responses.update(tally_settled_at=django_timezone.now())
+        ctx = self._get_responses_list_context(self.internal_with_max)
+        self.assertIsNone(ctx["pending_consent_settlement"])
+
+    def test_responses_list_pending_consent_warning_without_response_limit(self):
+        """The warning is shown for every internal study, but only mentions a response limit if
+        the study has one."""
+        self.client.force_login(self.researcher)
+        for study, mentions_limit in (
+            (self.internal_with_max, True),
+            (self.internal_no_max, False),
+        ):
+            with self.subTest(study=study.name):
+                http_response = self.client.get(
+                    reverse("exp:study-responses-list", kwargs={"pk": study.pk})
+                )
+                warning = http_response.context["pending_consent_settlement"]
+                self.assertEqual(warning["count"], 1)
+                page = http_response.content.decode()
+                self.assertIn("awaiting consent review and not shown below", page)
+                self.assertEqual(
+                    "towards this study's response limit" in page, mentions_limit
+                )
+
+    def test_responses_list_before_the_start_date(self):
+        """Before responses can settle, the settlement column is there, but every response
+        shows a dash and stays editable."""
+        self.client.force_login(self.researcher)
+        start = datetime.datetime(2027, 1, 1, tzinfo=ZoneInfo(settings.TIME_ZONE))
+        with override_settings(ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT=start):
+            for study in (
+                self.internal_with_max,
+                self.internal_no_max,
+                self.external_with_max,
+                self.external_no_max,
+            ):
+                with self.subTest(study=study.name):
+                    http_response = self.client.get(
+                        reverse("exp:study-responses-list", kwargs={"pk": study.pk})
+                    )
+                    page = http_response.content.decode()
+                    nonpreview_count = sum(
+                        not r["response__is_preview"]
+                        for r in http_response.context["response_data"]
+                    )
+                    self.assertGreater(nonpreview_count, 0)
+                    self.assertIn('id="filter-tallied-status"', page)
+                    self.assertIn('id="filter-settlement-status"', page)
+                    self.assertEqual(
+                        page.count('data-filter="Doesn\'t settle"'), nonpreview_count
+                    )
+                    self.assertEqual(
+                        page.count("Only responses created on or after Jan. 1, 2027"),
+                        nonpreview_count,
+                    )
+                    self.assertEqual(
+                        page.count("Change tallied status of this response"),
+                        nonpreview_count,
+                    )
+                    self.assertNotIn("icon-lock", page)
+                    self.assertNotIn("until it settles", page)
+                    self.assertNotIn("awaiting consent review", page)
+
+    def test_responses_list_response_from_before_settlement_started(self):
+        """A response that will never settle has no lock or time left, and stays editable."""
+        study = self.external_with_max
+        responses = study.responses.filter(is_preview=False)
+        old = responses.first()
+        now = django_timezone.now()
+        Response.objects.filter(pk=old.pk).update(
+            date_created=now - datetime.timedelta(days=100)
+        )
+        with override_settings(
+            ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT=now - datetime.timedelta(days=1)
+        ):
+            self.client.force_login(self.researcher)
+            http_response = self.client.get(
+                reverse("exp:study-responses-list", kwargs={"pk": study.pk})
+            )
+        rows = {r["response__id"]: r for r in http_response.context["response_data"]}
+        self.assertNotIn("response__tally_settles_at", rows[str(old.pk)])
+        self.assertFalse(rows[str(old.pk)]["response__tally_settled"])
+        page = http_response.content.decode()
+        nonpreview_count = responses.count()
+        self.assertEqual(page.count('data-filter="Doesn\'t settle"'), 1)
+        self.assertEqual(page.count("icon-lock-open"), nonpreview_count - 1)
+        # In the table and in the status box of every other response
+        self.assertEqual(
+            page.count("until it settles, expected overnight on"),
+            2 * (nonpreview_count - 1),
+        )
+        self.assertEqual(
+            page.count("Change tallied status of this response"), nonpreview_count
+        )
+
+    def test_responses_list_pending_consent_warning_skips_responses_from_before_start(
+        self,
+    ):
+        with override_settings(
+            ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT=django_timezone.now()
+            + datetime.timedelta(days=1)
+        ):
+            ctx = self._get_responses_list_context(self.internal_with_max)
+        self.assertIsNone(ctx["pending_consent_settlement"])
 
     # StudyResponseSetResearcherFields AJAX endpoint
 

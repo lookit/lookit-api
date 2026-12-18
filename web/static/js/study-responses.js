@@ -1,5 +1,8 @@
-const hasMaxResponses = document.getElementById('tallyConfirmModal') !== null;
 const isExternal = document.getElementById('filter-exit-status') === null;
+// Column 0 is the tallied status and column 1 is Tally Settlement.
+const childIdCol = 2;
+const responseIdCol = childIdCol + 1;
+const dateCol = childIdCol + 2;
 
 $(".selectable-response").first().addClass('selected');
 let currentResponseId = $(".selectable-response").first().data("response-id");
@@ -27,18 +30,16 @@ $('.selectable-response').click(function () {
 });
 
 // Scroll to the response-status-container when clicking the tally status cell (first column)
-if (hasMaxResponses) {
-    $('#individualResponsesTable').on('click', 'tbody tr td:first-child', function () {
-        const row = $(this).closest('tr');
-        const index = extractIdNumber(row[0].id);
-        const container = document.getElementById(`response-status-container-${index}`);
-        if (container) {
-            container.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }
-    });
-}
+$('#individualResponsesTable').on('click', 'tbody tr td:first-child', function () {
+    const row = $(this).closest('tr');
+    const index = extractIdNumber(row[0].id);
+    const container = document.getElementById(`response-status-container-${index}`);
+    if (container) {
+        container.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+});
 
-if (hasMaxResponses) document.getElementById('tallyConfirmModal').addEventListener('show.bs.modal', function (event) {
+document.getElementById('tallyConfirmModal').addEventListener('show.bs.modal', function (event) {
     const button = event.relatedTarget;
     const responseId = button.dataset.responseId;
     const responseIndex = button.dataset.responseIndex;
@@ -68,7 +69,7 @@ if (hasMaxResponses) document.getElementById('tallyConfirmModal').addEventListen
     updateBtn.dataset.pendingValue = newValue;
 });
 
-if (hasMaxResponses) document.getElementById('tallyConfirmModalUpdateBtn').addEventListener('click', function () {
+document.getElementById('tallyConfirmModalUpdateBtn').addEventListener('click', function () {
     const responseId = this.dataset.pendingResponseId;
     const responseIndex = this.dataset.pendingResponseIndex;
     const newValue = this.dataset.pendingValue === 'true';
@@ -120,6 +121,8 @@ if (hasMaxResponses) document.getElementById('tallyConfirmModalUpdateBtn').addEv
                 const pendingEl = document.getElementById('count-tallied-pending');
                 if (approvedEl) approvedEl.textContent = data.counts.tallied_approved;
                 if (pendingEl) pendingEl.textContent = data.counts.tallied_pending;
+                const rejectedEl = document.getElementById('count-tallied-rejected');
+                if (rejectedEl) rejectedEl.textContent = data.counts.tallied_rejected;
             }
             const container = document.getElementById('is-tallied-toast-container');
             const toast = document.createElement('div');
@@ -210,7 +213,7 @@ function updateInfoBox(index) {
     document.querySelector('.response-id').textContent =
         `Response ${selected_response.dataset.responseId}, `;
     document.querySelector('.short-child-id').textContent =
-        `Child ${selected_response.children[1].textContent}`;
+        `Child ${selected_response.querySelector('.child-id-cell').textContent}`;
     document.querySelector('.response-date').textContent = moment.utc(
         rows[2].children[1].textContent
     ).format('M/D/YYYY h:mm A z');
@@ -328,20 +331,32 @@ function showResponse(index) {
     // Shows individual response summary
     $('.response-summary').hide();
     $('#response-summary-' + index).show();
-    if (hasMaxResponses) {
-        // Shows individual response tallied/untallied status container and sets title based on current tallied status
-        $('.response-status-container').hide();
-        $('#response-status-container-' + index).show();
-        const resp_status = document.querySelector(`tr#response-${index}`).children[0].dataset.filter;
-        document.querySelector('span#response-status-title-' + index).textContent = (resp_status == "Preview" || resp_status == "Untallied ✘") ? "Not tallied ✘" : "Tallied ✔";
+    $('.response-status-container').hide();
+    $('#response-status-container-' + index).show();
+    const row = document.querySelector(`tr#response-${index}`); 
+    const resp_status = row.children[0].dataset.filter;
+    const title = document.querySelector('span#response-status-title-' + index);
+    title.textContent = (resp_status == "Preview" || resp_status == "Untallied ✘") ? "Not tallied ✘" : "Tallied ✔";
+    // Add the closed or open lock from the Tally Settlement column (previews have neither)
+    const lock = row.querySelector('.icon-lock-closed, .icon-lock-open');
+    if (lock) {
+        const settled = lock.classList.contains('icon-lock-closed');
+        const icon = lock.cloneNode(true);
+        icon.classList.add('ms-2');
+        const label = document.createElement('span');
+        label.className = 'visually-hidden';
+        label.textContent = settled ? ' (settled)' : ' (not settled)';
+        title.append(icon, label);
     }
 }
 
 function showHideColumns() {
     // Elements containing links
-    const show_hide_columns = isExternal
-        ? [{ col: 3, name: "Date" }, { col: 4, name: "Time Elapsed" }, { col: 5, name: "Payment Status" }, { col: 6, name: "Session Status" }, { col: 7, name: "Star" }]
-        : [{ col: 3, name: "Date" }, { col: 4, name: "Time Elapsed" }, { col: 5, name: "Exit Frame Status" }, { col: 6, name: "Payment Status" }, { col: 7, name: "Session Status" }, { col: 8, name: "Star" }]
+    const names = ["Date", "Time Elapsed", ...(isExternal ? [] : ["Exit Frame Status"]), "Payment Status", "Session Status", "Star"];
+    const show_hide_columns = [
+        { col: 1, name: "Tally Settlement" },
+        ...names.map((name, i) => ({ col: dateCol + i, name })),
+    ];
     const hide_show_elements = show_hide_columns.map(el => {
         return `<a href class="toggle-vis" data-column="${el.col}">${el.name}</a>`
     })
@@ -388,15 +403,16 @@ function filterDropdown(table) {
         });
 }
 
-function dateColRender(data, type) {
-    switch (type) {
-        case "display":
-            const [date, time, amPm] = data.split(" ");
-            return `<div>${date}</div><div>${time} ${amPm}</div>`;
-        default:
-            return data
-
-    }
+// Filtering on "Not settled" sorts oldest first (by Date), so the responses that settle soonest
+// are at the top. Any other choice goes back to the default order. The user can still re-sort
+// the filtered rows by clicking a column header.
+function sortNotSettledOldestFirst(table) {
+    $('#filter-settlement-status').on('change', function () {
+        const order = this.value === 'notsettled'
+            ? [[dateCol, 'asc']]
+            : [[responseIdCol, 'desc']];
+        table.api().order(order).draw();
+    });
 }
 
 // Datatable init/config for responses table
@@ -408,23 +424,33 @@ const resp_table = $("#individualResponsesTable").DataTable({
             { features: [{ div: { className: 'show-hide-cols text-center mx-3' } }] },
             'search'],
     },
-    order: [[2, 'desc']], // Sort on "Response ID" column (most recent first). Sorting on Date doesn't work as expected.
+    // Let the browser size the columns to their content, rather than DataTables fixing pixel
+    // widths at load, which left wide gaps (e.g. before the right-aligned Response ID).
+    autoWidth: false,
+    order: [[responseIdCol, 'desc']], // Sort on "Response ID" column (most recent first)
     columnDefs: [
-        { className: "column-text-search", targets: [1, 2, 4] }, // add class to text search columns
-        { className: "column-dropdown-search", targets: isExternal ? [0, 5, 6, 7] : [0, 5, 6, 7, 8] }, // add class to dropdown search columns
-        // This tells datatables to sort "Time Elapsed" and "Date" by "Response ID" column's data. Date sorting isn't working (it doesn't take the full timestamp into account). The right way to do this is to pass the full timestamp into the template and tell datatables how to parse and display it, but I couldn't get that to work (docs https://datatables.net/examples/datetime/.)
-        { orderData: 2, targets: [2, 3, 4] },
-        { targets: 3, type: 'date', render: dateColRender}
+        { className: "column-text-search", targets: [childIdCol, responseIdCol, dateCol + 1] }, // add class to text search columns
+        { // add class to dropdown search columns
+            className: "column-dropdown-search",
+            // Tallied status, settlement, then every column after "Time Elapsed"
+            targets: [
+                0,
+                1,
+                ...(isExternal ? [2, 3, 4] : [2, 3, 4, 5]).map(i => dateCol + i),
+            ]
+        },
+        // "Date" and "Time Elapsed" sort on the response's timestamp (each cell's data-sort).
     ],
     initComplete: function () {
         filterText(this);
         filterDropdown(this);
+        sortNotSettledOldestFirst(this);
         showHideColumns();
     },
 });
 
 // Date Range UI and filter for "Date" column
-setupDataTableDates("individualResponsesTable", 3, "dateRangeFilter");
+setupDataTableDates("individualResponsesTable", dateCol, "dateRangeFilter");
 
 function updateAJAXCellData(target) {
     const classes = target.classList

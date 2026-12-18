@@ -71,6 +71,47 @@
                                 {% if response.is_preview %}
                                     <br>
                                     <strong>[Preview]</strong>
+                                {% else %}
+                                    <br>
+                                    <span class="consent-tally-status">
+                                        {% if response.is_tallied %}
+                                            <span class="text-nowrap me-2">{% include "studies/svg/tallied_check.svg.html" with extra_class="d-inline" %} Tallied</span>
+                                        {% else %}
+                                            <span class="text-nowrap me-2">{% include "studies/svg/tallied_xmark.svg.html" with extra_class="d-inline" %} Not tallied</span>
+                                        {% endif %}
+                                        {% if response.tally_settled %}
+                                            <span class="text-nowrap"
+                                                  title="The tallied status of this response has settled and can no longer be changed.">
+                                                {% include "studies/svg/lock_closed.svg.html" %} Settled
+                                            </span>
+                                        {% elif response.tally %}
+                                            <span class="text-nowrap{% if response.tally.soon %} settles-soon fw-semibold{% endif %}"
+                                                  title="Not settled. The tallied status of this response can change until it settles, expected overnight on {{ response.tally.settles_at|date:'N j, Y' }}.">
+                                                {% include "studies/svg/lock_open.svg.html" %}
+                                                Settles {{ response.tally.settles_at|date:'N j' }}
+                                                {% if response.tally.days_left == 0 %}
+                                                    (&lt;1 day)
+                                                {% else %}
+                                                    ({{ response.tally.days_left }} day{{ response.tally.days_left|pluralize }})
+                                                {% endif %}
+                                            </span>
+                                        {% endif %}
+                                    </span>
+                                    {% if response.tally_settled %}
+                                        <span class="d-block small mt-1">Changing the consent ruling will not change this status.</span>
+                                    {% elif response.tally_note == "reject_untallies" %}
+                                        <span class="d-block small mt-1">Rejecting this consent will automatically mark it as untallied.</span>
+                                    {% elif response.tally_note == "accept_tallies" %}
+                                        <span class="d-block small mt-1">Accepting this consent, or reverting it to pending, will automatically mark it as tallied.</span>
+                                    {% elif response.tally_note == "override_tallied" %}
+                                        <span class="d-block small mt-1">Marked as tallied by a researcher. Changing the consent ruling will not change this status.</span>
+                                    {% elif response.tally_note == "override_untallied" %}
+                                        <span class="d-block small mt-1">Marked as untallied by a researcher. Changing the consent ruling will not change this status.</span>
+                                    {% elif response.tally_note == "incomplete" %}
+                                        <span class="d-block small mt-1">Incomplete response. This response will not be tallied regardless of the consent ruling.</span>
+                                    {% elif response.tally_note == "ineligible" %}
+                                        <span class="d-block small mt-1">Child was ineligible. This response will not be tallied regardless of the consent ruling.</span>
+                                    {% endif %}
                                 {% endif %}
                                 {% if response.survey_consent %}
                                     <br>
@@ -226,52 +267,97 @@
     <div id="response-info-container" class="card bg-light my-3">
         <div class="card-body">
             <h2 class="card-title">Session Data</h2>
-            <table id="participant" class="table caption-top">
-                <caption class="h3">Account Information</caption>
-                <thead>
-                    <tr>
-                        <th>ID</th>
-                        <th>Global ID</th>
-                        <th>Parent name</th>
-                        <th>Country</th>
-                        <th>State</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <tr>{# Participant data inserted here #}</tr>
-                </tbody>
-            </table>
-            <table id="child" class="table caption-top">
-                <caption class="h3">  Child Information</caption>
-                <thead>
-                    <tr>
-                        <th>ID</th>
-                        <th>Global ID</th>
-                        <th>Name</th>
-                        <th>Birthday</th>
-                        <th>Gender</th>
-                        <th>Additional Info</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <tr>{# Child data inserted here #}</tr>
-                </tbody>
-            </table>
-            <table id="general" class="table caption-top">
-                <caption class="h3">    Response Information</caption>
-                <thead>
-                    <tr>
-                        <th>Uuid</th>
-                        <th>Global Event Timings</th>
-                        <th>Sequence</th>
-                        <th>Completed</th>
-                        <th>Date Created</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <tr>{# General data inserted here #}</tr>
-                </tbody>
-            </table>
+            {# All three tables share one six-column grid so their columns line up. #}
+            <div class="session-data-tables">
+                <table id="participant" class="table caption-top session-data-table">
+                    <caption class="h3">Account Information</caption>
+                    <colgroup>
+                        <col class="session-data-col-id">
+                        <col class="session-data-col-uuid">
+                        <col span="4">
+                    </colgroup>
+                    <thead>
+                        <tr>
+                            <th>ID</th>
+                            <th>Global ID</th>
+                            <th>Parent name</th>
+                            <th>Country</th>
+                            <th>State</th>
+                            <td></td>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>{# Participant data inserted here #}</tr>
+                    </tbody>
+                </table>
+                <table id="child" class="table caption-top session-data-table">
+                    <caption class="h3">Child Information</caption>
+                    <colgroup>
+                        <col class="session-data-col-id">
+                        <col class="session-data-col-uuid">
+                        <col span="4">
+                    </colgroup>
+                    <thead>
+                        <tr>
+                            <th>ID</th>
+                            <th>Global ID</th>
+                            <th>Name</th>
+                            <th>Birthday</th>
+                            <th>Gender</th>
+                            <th>Additional Info</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>{# Child data inserted here #}</tr>
+                    </tbody>
+                </table>
+                <table id="general" class="table caption-top session-data-table">
+                    <caption class="h3">Response Information</caption>
+                    <colgroup>
+                        <col class="session-data-col-id">
+                        <col class="session-data-col-uuid">
+                        <col span="4">
+                    </colgroup>
+                    <tbody>
+                        <tr>
+                            <th scope="col">ID</th>
+                            <th scope="col">UUID</th>
+                            <th scope="col">Date Created</th>
+                        </tr>
+                        <tr>
+                            <td data-field="id"></td>
+                            <td data-field="uuid"></td>
+                            <td data-field="date_created"></td>
+                        </tr>
+                        <tr>
+                            <th scope="col"
+                                colspan="2"
+                                title="Rejected consents are never tallied. This shows whether the response would be tallied if its consent were accepted or pending.">
+                                Tallied if accepted or pending
+                            </th>
+                            <th scope="col">Completed</th>
+                            <th scope="col">Eligibility</th>
+                            <th scope="col">Withdrawn</th>
+                            <th scope="col">Preview</th>
+                        </tr>
+                        <tr>
+                            <td data-field="tally_if_accepted" colspan="2"></td>
+                            <td data-field="completed"></td>
+                            <td data-field="eligibility"></td>
+                            <td data-field="withdrawn"></td>
+                            <td data-field="is_preview"></td>
+                        </tr>
+                        <tr>
+                            <th scope="col" colspan="3">Sequence</th>
+                            <th scope="col" colspan="3">Global Event Timings</th>
+                        </tr>
+                        <tr>
+                            <td data-field="sequence" colspan="3"></td>
+                            <td data-field="global_event_timings" colspan="3"></td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
         </div>
     </div>
 {% endblock content %}
