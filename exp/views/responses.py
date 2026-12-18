@@ -9,6 +9,7 @@ import zipfile
 from functools import cached_property
 from typing import Dict, KeysView, List, NamedTuple, Set, Text, Union
 
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.mixins import UserPassesTestMixin
 from django.core.exceptions import (
@@ -26,6 +27,7 @@ from django.http import (
     StreamingHttpResponse,
 )
 from django.shortcuts import redirect, reverse
+from django.utils import timezone
 from django.utils.text import slugify
 from django.views import generic
 from django.views.generic.base import View
@@ -56,6 +58,11 @@ from studies.queries import (
     get_response_type_counts_external,
     get_responses_with_current_rulings_and_videos,
     get_summary_statistics_external,
+    get_unsettled_pending_consent_tallied,
+)
+from studies.settlement import (
+    can_settle,
+    expected_settlement_time,
 )
 from studies.tasks import build_framedata_dict, build_zipfile_of_videos
 
@@ -841,6 +848,23 @@ class DemographicDownloadMixin(CanViewStudyResponsesMixin, MultipleObjectMixin):
         )
 
 
+# Unsettled responses this close to settling are highlighted
+SETTLES_SOON_DAYS = 3
+
+
+def settlement_countdown(date_created, now):
+    """When an unsettled response created at date_created is expected to settle, and how soon."""
+    settles_at = expected_settlement_time(date_created, now)
+    seconds_left = int((settles_at - now).total_seconds())
+    days_left = seconds_left // 86400
+    return {
+        "settles_at": settles_at,
+        "seconds_left": seconds_left,
+        "days_left": days_left,
+        "soon": days_left < SETTLES_SOON_DAYS,
+    }
+
+
 def consent_ruling_tally_note(response, override):
     """How a new consent ruling would affect an unsettled response's tallied status.
 
@@ -876,8 +900,7 @@ def tally_if_accepted(response):
     if response["tally_overridden"]:
         return {"tallied": response["is_tallied"], "reason": "researcher override"}
     if response["tally_settled"]:
-        # Frozen by settlement, so a consent ruling can't change it
-        return {"tallied": response["is_tallied"], "reason": None}
+        return {"tallied": response["is_tallied"], "reason": "settled"}
     eligibility = response["eligibility"]
     eligible = not eligibility or ResponseEligibility.ELIGIBLE in eligibility
     return {"tallied": bool(response["completed"] and eligible), "reason": None}
@@ -940,6 +963,7 @@ class StudyResponsesList(CanViewStudyResponsesMixin, generic.ListView):
         context["payment_status_options"] = list(Response.PAYMENT_STATUS_CHOICES)
 
         response_data = []
+        now = timezone.now()
         for resp in context["object_list"]:
             # Info needed for table display of individual responses
             this_resp_data = {
@@ -949,6 +973,9 @@ class StudyResponsesList(CanViewStudyResponsesMixin, generic.ListView):
             }
             # Exception - store actual date object for date created
             this_resp_data["response__date_created"] = resp.date_created
+            # Settled responses can no longer have their tallied status changed
+            this_resp_data["response__tally_settled"] = resp.is_tally_settled
+            this_resp_data.update(self.settlement_display(resp, now))
             this_resp_data["child_id_slug"] = (
                 f"{this_resp_data['child__hashed_id']}-{slugify(this_resp_data['child__name'] or '')}"
             )
@@ -986,6 +1013,10 @@ class StudyResponsesList(CanViewStudyResponsesMixin, generic.ListView):
             ]
             response_data.append(this_resp_data)
         context["response_data"] = response_data
+        # Responses created before this never settle; the settlement column shows a dash for them
+        context["tally_settlement_starts_at"] = (
+            settings.ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT
+        )
         context["data_options"] = [col for col in RESPONSE_COLUMNS if col.optional]
         context["can_view_regular_responses"] = self.request.user.has_study_perms(
             StudyPermission.READ_STUDY_RESPONSE_DATA, context["study"]
@@ -1013,8 +1044,45 @@ class StudyResponsesList(CanViewStudyResponsesMixin, generic.ListView):
                 study.id, preview_only
             )
             context["response_type_counts"] = get_response_type_counts(study)
+            context["pending_consent_settlement"] = self.pending_consent_settlement(
+                study, now
+            )
 
         return context
+
+    def settlement_display(self, resp, now):
+        """Values for the tally settlement column of the responses table.
+
+        `settlement_sort` orders unsettled responses by time left (soonest first), then settled
+        responses, then responses that are too old to ever settle, then previews. Previews settle
+        too, but researchers can't change their tally, so the table doesn't show their settlement.
+        """
+        if resp.is_preview:
+            return {"response__settlement_sort": 4 * 10**9}
+        if resp.is_tally_settled:
+            return {"response__settlement_sort": 2 * 10**9}
+        if not can_settle(resp.date_created):
+            return {"response__settlement_sort": 3 * 10**9}
+        countdown = settlement_countdown(resp.date_created, now)
+        return {
+            "response__settlement_sort": countdown["seconds_left"],
+            "response__tally_settles_at": countdown["settles_at"],
+            "response__tally_days_left": countdown["days_left"],
+            "response__tally_settles_soon": countdown["soon"],
+        }
+
+    def pending_consent_settlement(self, study, now):
+        """Warning data for pending-consent responses that will settle as tallied, or None."""
+        pending = get_unsettled_pending_consent_tallied(study)
+        if not pending["count"]:
+            return None
+        countdown = settlement_countdown(pending["earliest_date_created"], now)
+        return {
+            "count": pending["count"],
+            "first_settles_at": countdown["settles_at"],
+            "first_days_left": countdown["days_left"],
+            "soon": countdown["soon"],
+        }
 
     def build_video_display_name(self, study_uuid, response_uuid, vid_name):
         """
@@ -1381,6 +1449,7 @@ class StudyResponsesConsentManager(
         # Using a map for arbitrarily structured data - lists and objects that we can't just trivially shove onto
         # data-* properties in HTML
         response_key_value_store = {}
+        now = timezone.now()
 
         paginator = Paginator(responses, RESPONSE_PAGE_SIZE)
         for page_num in paginator.page_range:
@@ -1403,9 +1472,9 @@ class StudyResponsesConsentManager(
                 response["uuid"] = str(response.pop("uuid"))
                 response_json["videos"] = response.pop("videos")
 
-                # Tallied status for non-preview responses. A researcher override takes
+                # Tallied/settlement status for non-preview responses. A researcher override takes
                 # precedence over the system's tallied status, and isn't changed by a consent
-                # ruling. Neither is a settled status, so settled responses get no note.
+                # ruling.
                 override = response.pop("is_tallied_researcher_override")
                 # Need to use 'is not None' to detect the presence/abscence of a researcher override,
                 # because False is a valid value (meaning 'mark as untallied')
@@ -1415,6 +1484,10 @@ class StudyResponsesConsentManager(
                     response["is_tallied"] = override
                 response["tally_settled"] = response.pop("tally_settled_at") is not None
                 if not (response["is_preview"] or response["tally_settled"]):
+                    if can_settle(response["date_created"]):
+                        response["tally"] = settlement_countdown(
+                            response["date_created"], now
+                        )
                     # If it's still possible to change the tally status, then add a note
                     # about how it might be affected by the consent ruling
                     response["tally_note"] = consent_ruling_tally_note(

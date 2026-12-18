@@ -15,6 +15,7 @@ from accounts.models import Child, User
 from studies.helpers import ResponseEligibility
 from studies.models import (
     ACCEPTED,
+    PENDING,
     REJECTED,
     ConsentRuling,
     Lab,
@@ -22,6 +23,7 @@ from studies.models import (
     Study,
     StudyType,
 )
+from studies.queries import get_unsettled_pending_consent_tallied
 from studies.settlement import (
     SETTLEMENT_RUN_HOUR,
     can_settle,
@@ -529,6 +531,31 @@ class TallySettlementTestCase(TestCase):
         recent.refresh_from_db()
         self.assertIsNone(old.tally_settled_at)
         self.assertIsNotNone(recent.tally_settled_at)
+
+    # Responses the Individual Responses page warns about
+
+    def test_counts_only_unsettled_tallied_responses_awaiting_consent(self):
+        self._make_response(age_days=10)
+        self._make_response(age_days=2)
+        oldest_pending = self._make_response(age_days=11)
+        self._rule(oldest_pending, PENDING)  # an explicit pending ruling counts too
+        self._rule(self._make_response(age_days=12), ACCEPTED)
+        self._rule(self._make_response(age_days=12), REJECTED)
+        self._make_response(age_days=12, is_preview=True)
+        self._make_response(age_days=12, completed=False)  # pending but not tallied
+        self._make_response(age_days=30)  # pending, but settled below
+        self._settle()
+
+        result = get_unsettled_pending_consent_tallied(self.internal_study)
+        self.assertEqual(result["count"], 3)
+        self.assertEqual(result["earliest_date_created"], oldest_pending.date_created)
+
+        # Responses from before settlement started never settle, so they aren't counted
+        with override_settings(
+            ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT=self.now - timedelta(days=5)
+        ):
+            result = get_unsettled_pending_consent_tallied(self.internal_study)
+        self.assertEqual(result["count"], 1)
 
 
 @override_settings(ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT=LONG_AGO)
