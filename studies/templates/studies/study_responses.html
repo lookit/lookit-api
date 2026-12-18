@@ -38,6 +38,17 @@
     <div class="row">
         <div class="col">{% include "studies/responses/_response_nav_tabs.html" with active="individual" %}</div>
     </div>
+    {% if pending_consent_settlement %}
+        {% with p=pending_consent_settlement %}
+            <div class="alert {% if p.soon %}alert-warning{% else %}alert-info{% endif %} mt-4 mb-0" role="status">
+                <strong>{{ p.count }} response{{ p.count|pluralize }} {{ p.count|pluralize:"is,are" }} awaiting consent review and not shown below.</strong>
+                {{ p.count|pluralize:"It counts,They count" }} as tallied{% if study.max_responses %} towards this study's response limit{% endif %}. If {{ p.count|pluralize:"its,their" }} consent isn't reviewed before {{ p.count|pluralize:"it settles,they settle" }}, {{ p.count|pluralize:"it,they" }} will stay tallied and can no longer be changed.
+                The first settles overnight on {{ p.first_settles_at|date:"N j, Y" }}
+                ({% if p.first_days_left == 0 %}less than 1 day left{% else %}{{ p.first_days_left }} day{{ p.first_days_left|pluralize }} left{% endif %}).
+                <a href="{% url 'exp:study-responses-consent-manager' pk=study.pk %}" class="alert-link">Review consent</a>
+            </div>
+        {% endwith %}
+    {% endif %}
     {% if response_data %}
         <div class="row my-4">
             <div class="col-lg-6 mb-4 mb-lg-0">
@@ -65,6 +76,9 @@
                             <thead>
                                 <tr>
                                     <th scope="col"></th>
+                                    <th scope="col">
+                                        <span class="visually-hidden">Tally settlement</span>
+                                    </th>
                                     <th scope="col">Child ID</th>
                                     <th scope="col">Response ID</th>
                                     <th scope="col">Date UTC</th>
@@ -95,7 +109,7 @@
                                         id="response-{{ forloop.counter }}"
                                         data-response-id="{{ response.response__id }}"
                                         data-response-uuid="{{ response.response__uuid }}">
-                                        <td title="{% if response.response__is_tallied %}Tallied.{% else %}Not tallied.{% endif %} Click for details." class="{% if response.response__is_preview %}ps-3{% endif %}" data-sort="{{response.response__is_tallied}}"
+                                        <td title="{% if response.response__is_tallied %}Tallied.{% else %}Not tallied.{% endif %}{% if response.response__tally_settled %} Settled: this can no longer be changed.{% endif %} Click for details." class="{% if response.response__is_preview %}ps-3{% endif %}" data-sort="{{response.response__is_tallied}}"
                                             data-filter="{% if response.response__is_preview %}Preview{% elif response.response__is_tallied %}Tallied &#10004;{% else %}Untallied &#10008;{% endif %}">
                                             {% if response.response__is_preview %}
                                                 <strong>P</strong>
@@ -104,16 +118,51 @@
                                                     name="is-tallied"
                                                     data-field="is_tallied"
                                                     id="tallied-checkbox-{{ forloop.counter }}"
-                                                    class="input-checkbox-hidden tallied-checkbox"
+                                                    class="input-checkbox-hidden tallied-checkbox{% if response.response__tally_settled %} tally-settled{% endif %}"
                                                     aria-label="Toggle tallied response status"
                                                     {% if response.response__is_tallied %}checked{% endif %}
-                                                    {% if not can_edit_feedback %}disabled{% endif %} />
+                                                    {% if not can_edit_feedback or response.response__tally_settled %}disabled{% endif %} />
                                                 <span aria-hidden="true">
                                                     {% include "studies/svg/tallied_check.svg.html" %}
                                                     {% include "studies/svg/tallied_xmark.svg.html" %}
                                                 </span>
                                             {% endif %}
                                         </td>
+                                        {% if response.response__is_preview %}
+                                            <td data-sort="{{ response.response__settlement_sort }}"
+                                                data-filter="Preview"
+                                                title="Preview responses aren't tallied.">
+                                                <span aria-hidden="true">&mdash;</span>
+                                                <span class="visually-hidden">Preview responses aren't tallied</span>
+                                            </td>
+                                        {% elif response.response__tally_settled %}
+                                            <td data-sort="{{ response.response__settlement_sort }}"
+                                                data-filter="Settled"
+                                                title="The tallied status of this response has settled and can no longer be changed.">
+                                                {% include "studies/svg/lock_closed.svg.html" %}<span class="visually-hidden">Settled</span>
+                                            </td>
+                                        {% elif response.response__tally_settles_at %}
+                                            <td data-sort="{{ response.response__settlement_sort }}"
+                                                data-filter="Not settled"
+                                                title="Not settled. You can change the tallied status of this response until it settles, expected overnight on {{ response.response__tally_settles_at|date:'N j, Y' }}.">
+                                                <span class="text-nowrap{% if response.response__tally_settles_soon %} settles-soon fw-semibold{% endif %}">
+                                                    {% include "studies/svg/lock_open.svg.html" %}
+                                                    <span class="visually-hidden">Not settled,</span>
+                                                    {% if response.response__tally_days_left == 0 %}
+                                                        <span aria-hidden="true">&lt;1 day</span><span class="visually-hidden">less than 1 day left</span>
+                                                    {% else %}
+                                                        {{ response.response__tally_days_left }} day{{ response.response__tally_days_left|pluralize }}<span class="visually-hidden"> left</span>
+                                                    {% endif %}
+                                                </span>
+                                            </td>
+                                        {% else %}
+                                            <td data-sort="{{ response.response__settlement_sort }}"
+                                                data-filter="Doesn't settle"
+                                                title="Only responses created on or after {{ tally_settlement_starts_at|date:'N j, Y' }} settle. You can change the tallied status of this response at any time.">
+                                                <span aria-hidden="true">&mdash;</span>
+                                                <span class="visually-hidden">Doesn't settle</span>
+                                            </td>
+                                        {% endif %}
                                         <td class="child-id-cell">{{ response.child_id_slug }}</td>
                                         <td>{{ response.response__id }}</td>
                                         {# Sort on the timestamp: the displayed date has no seconds and doesn't sort as text #}
