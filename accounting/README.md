@@ -128,8 +128,39 @@ Every balance function requires a unit. Only create lots and ledger entries thro
 
 **Expiry**
 
-A lot with an expiry date stops counting towards the lab's balance once the nightly `accounting.tasks.expire_lots` task expires it. That task writes an *Expire* ledger entry for whatever is left in each lot past its expiry date and marks the lot expired. It runs at 00:30 US Eastern from the *Nightly lot expiry* periodic task (on the `cleanup` queue), and running it again changes nothing. To run it now in a local shell: `from accounting.tasks import expire_lots; expire_lots()`.
+A lot with an expiry date stops counting towards the lab's balance once the nightly `accounting.tasks.expire_lots` task expires it. That task writes an *Expire* ledger entry for whatever is left in each lot past its expiry date and marks the lot expired. What is left is what the lot's ledger entries add up to, so a lot is expired in full even if its `amount_remaining` has drifted (see *Rebuilding the balance cache* below). It runs at 00:30 US Eastern from the *Nightly lot expiry* periodic task (on the `cleanup` queue), and running it again changes nothing. To run it now in a local shell: `from accounting.tasks import expire_lots; expire_lots()`.
 
+**Rebuilding the balance cache**
+
+Each lot stores how much it holds (`amount_remaining`) so that balances don't need to add up the whole ledger. The functions in `accounting.services` change `amount_remaining` in the same database transaction as the ledger entry that changes it, so the two can only disagree after something wrote to a lot or its ledger entries some other way: for example a shell session, a script, a data migration, or code that skipped the services.
+
+*When to run it.* Nothing runs `rebuild_balances` automatically. Run it by hand when `make checkledger` reports either of these:
+
+- Invariant 1: lot(s) whose amount_remaining differs from the ledger sum
+- Invariant 2: lot(s) whose ledger sum differs from the lot_balance_after of the latest row
+
+It isn't scheduled because a mismatch always means a bug, and repairing the numbers automatically would hide it. Run it with `--dry-run` first to see what it would change, then without:
+
+```bash
+docker compose run --rm web uv run ./manage.py rebuild_balances --dry-run
+```
+
+```bash
+docker compose run --rm web uv run ./manage.py rebuild_balances
+```
+
+`--dry-run` only reports what it would change. Without it, the command sets each lot's `amount_remaining` to its ledger sum. It also checks each ledger entry's `lot_balance_after` value, but it can't fix one, because ledger entries can't be changed: it lists them and says what to do instead. It exits non-zero if anything is still wrong when it finishes.
+
+*What to do with the results.* Rebuilding puts the balances right, but whatever caused the mismatch is still there. For each lot the command lists:
+
+1. **Find what wrote to the lot outside `accounting.services`.** In *Accounting > Ledger entries*, search for the lot's UUID to see all its entries in order. The first entry the command lists for that lot as having a wrong `lot_balance_after` shows roughly when the problem started: it happened between that entry and the one before it. Their creation times, entry types, authors and memos help narrow down what ran then. If no entry on the lot is listed, the problem happened after its latest entry. The difference between the lot's `amount_remaining` and its ledger sum is how far the cache was off, and it often matches the amount of one entry that was written without updating the cache. Likely causes are an entry created with `LedgerEntry.objects.create(...)`, a `Lot.objects.update(...)` or `.save()` that changed `amount_remaining`, and code that wrote an entry without locking the lot first.
+2. **Fix that code**, and add a test that would have caught it.
+3. **Record it on the lot.** In the lot's *Notes*, say what happened and list the ids of any of its entries with a wrong `lot_balance_after`, so anyone who comes across them later knows they're explained.
+4. **Run `make checkledger` again.** Invariant 1 should now pass. Invariant 2 can keep failing for a lot whose latest entry has a wrong `lot_balance_after`, until the next entry on that lot is written with the right value.
+
+Entries with a wrong `lot_balance_after` never change, so once there are any, `rebuild_balances` lists them and exits non-zero every time it runs, even with nothing left to repair. When its summary says it repaired 0 lots and every entry it lists is one you've already recorded in a lot's notes, nothing new is wrong.
+
+*Lots it can't repair.* A lot whose ledger entries add up to more than it was granted, or to less than 0, isn't repaired, because `amount_remaining` can't hold that value. The ledger entries themselves are wrong. Find and fix the code that wrote them, as above. Then use *Correct this lot* on the lot's page to write an entry that brings its total back to between 0 and the amount granted. A correction always starts from the lot's ledger sum rather than `amount_remaining`, so it fixes `amount_remaining` too. *Correct this lot* refuses deficit and expired lots, so one of those needs a one-off fix by a developer.
 
 ## 4. Switching back to a branch without the accounting app
 
