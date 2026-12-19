@@ -1,0 +1,9 @@
+{% extends "admin/change_form.html" %}
+{% block object-tools-items %}
+    {% if correct_lot_url %}
+        <li>
+            <a href="{{ correct_lot_url }}">Correct this lot</a>
+        </li>
+    {% endif %}
+    {{ block.super }}
+{% endblock object-tools-items %}
