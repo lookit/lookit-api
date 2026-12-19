@@ -199,21 +199,33 @@ def expire_lot(lot: Lot) -> LedgerEntry | None:
     Writes one ``EXPIRE`` row for the lot's whole remaining balance, effective now (P5), and
     stamps ``expired_at``. Works the same for points and study credits.
 
+    The balance expired is the lot's ledger sum, not its cached ``amount_remaining``, and
+    the cache is set to 0 with it. The two only differ after something wrote the lot's rows
+    or cache other than through this module. Expiring the cached value would then stamp
+    the lot expired while its ledger still held something, which correct_lot cannot fix
+    because it refuses expired lots.
+
     Idempotent: returns None and writes nothing for a lot already stamped, a lot with
-    nothing left (it is not stamped either, as the nightly job never selects it), or a lot
-    that has not lapsed. The lot is re-read under its lock, so a lot whose expiry staff
-    extended after it was selected is left alone. ``lot`` is refreshed in place.
+    nothing left in its ledger (it is not stamped either, as the nightly job never selects
+    it), or a lot that has not lapsed. The lot is re-read under its lock, so a lot whose
+    expiry staff extended after it was selected is left alone. ``lot`` is refreshed in
+    place.
     """
     with transaction.atomic():
         lot.refresh_from_db(from_queryset=Lot.objects.select_for_update())
         now = timezone.now()
-        if lot.expired_at is not None or lot.amount_remaining <= 0:
+        if lot.expired_at is not None:
             return None
         if lot.expires_at is None or lot.expires_at > now:
             return None
+        held = lot_ledger_sum(lot)
+        if held <= 0:
+            return None
+        # _post adds the amount to this and saves the result, 0.
+        lot.amount_remaining = held
         entry = _post(
             lot,
-            -lot.amount_remaining,
+            -held,
             EntryType.EXPIRE,
             group_id=uuid.uuid4(),
             effective_at=now,
@@ -224,6 +236,15 @@ def expire_lot(lot: Lot) -> LedgerEntry | None:
         lot.expired_at = now
         lot.save(update_fields=["expired_at", "modified_at"])
     return entry
+
+
+def lot_ledger_sum(lot: Lot) -> int:
+    """What ``lot`` holds according to the ledger: the sum of all its rows' amounts.
+
+    ``amount_remaining`` caches this value. The two differ only after something wrote
+    the lot's rows or its cache other than through this module (see rebuild_balances).
+    """
+    return lot.entries.aggregate(total=Coalesce(Sum("amount"), Value(0)))["total"]
 
 
 def how_to_add_more(lot: Lot, *, same_terms: bool = True) -> str:
@@ -256,6 +277,13 @@ def correct_lot(
     ``study`` names the study the correction concerns and is written to the row. On a
     study-scoped lot it defaults to the lot's study and must be that study; on a lab-level
     lot (the pool, or study credits) it is optional and must belong to the lot's lab.
+
+    The correction starts from the lot's ledger sum, not its cached ``amount_remaining``,
+    and sets the cache to the result. The two only differ after something wrote the lot's
+    rows or cache other than through this module. Starting from the ledger sum keeps the
+    row's ``lot_balance_after`` exact either way. It is also how a lot whose ledger sum
+    is outside what it can hold is repaired, which rebuild_balances refuses to do; the
+    correction must then bring the sum back to between 0 and ``amount_granted``.
 
     Raises ValueError and writes nothing for an empty reason, a zero or non-integer amount,
     no actor, a ``DEFICIT`` lot (only grants settle a deficit, P3), an expired lot (restored
@@ -298,18 +326,30 @@ def correct_lot(
                 "This lot has expired, so it cannot be corrected. Instead, "
                 f"{how_to_add_more(lot, same_terms=False)}."
             )
-        result = lot.amount_remaining + amount
+        held = lot_ledger_sum(lot)
+        result = held + amount
+        if (
+            not 0 <= held <= lot.amount_granted
+            and not 0 <= result <= lot.amount_granted
+        ):
+            raise ValueError(
+                f"The ledger entries for this lot add up to {held}, outside the 0 to "
+                f"{lot.amount_granted} it can hold. A correction must bring it back into "
+                f"that range, so the amount must be from {-held} to "
+                f"{lot.amount_granted - held}."
+            )
         if result < 0:
             raise ValueError(
-                f"This lot holds {lot.amount_remaining}, so at most "
-                f"{lot.amount_remaining} can be removed from it."
+                f"This lot holds {held}, so at most {held} can be removed from it."
             )
         if result > lot.amount_granted:
             raise ValueError(
-                f"This lot holds {lot.amount_remaining} of the {lot.amount_granted} "
-                f"granted, so at most {lot.amount_granted - lot.amount_remaining} can "
-                f"be restored to it. To add more, {how_to_add_more(lot)}."
+                f"This lot holds {held} of the {lot.amount_granted} granted, so at most "
+                f"{lot.amount_granted - held} can be restored to it. To add more, "
+                f"{how_to_add_more(lot)}."
             )
+        # _post adds ``amount`` to this and saves the result, which is in range.
+        lot.amount_remaining = held
         return _post(
             lot,
             amount,
