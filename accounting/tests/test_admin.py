@@ -79,6 +79,7 @@ class AccountingAdminTestCase(TestCase):
             reverse("admin:accounting_lot_add"),
             self.add_data(
                 unit=Unit.STUDY_CREDIT,
+                grant_type=GrantType.STUDY_LICENSE,
                 amount_granted=1,
                 study_scope=StudyScope.EXTERNAL_ONLY,
                 points_per_credit=100,
@@ -92,7 +93,11 @@ class AccountingAdminTestCase(TestCase):
     def test_add_credit_without_points_per_credit_shows_error(self):
         response = self.client.post(
             reverse("admin:accounting_lot_add"),
-            self.add_data(unit=Unit.STUDY_CREDIT, amount_granted=1),
+            self.add_data(
+                unit=Unit.STUDY_CREDIT,
+                grant_type=GrantType.STUDY_LICENSE,
+                amount_granted=1,
+            ),
         )
         self.assertEqual(response.status_code, HTTPStatus.OK)
         self.assertIn("points_per_credit", response.context["adminform"].form.errors)
@@ -109,10 +114,34 @@ class AccountingAdminTestCase(TestCase):
     def test_add_credit_with_study_shows_error(self):
         response = self.client.post(
             reverse("admin:accounting_lot_add"),
-            self.add_data(unit=Unit.STUDY_CREDIT, study=self.study.pk),
+            self.add_data(
+                unit=Unit.STUDY_CREDIT,
+                grant_type=GrantType.STUDY_LICENSE,
+                study=self.study.pk,
+            ),
         )
         self.assertEqual(response.status_code, HTTPStatus.OK)
         self.assertIn("study", response.context["adminform"].form.errors)
+        self.assertFalse(Lot.objects.exists())
+
+    def test_add_credits_as_top_up_shows_error(self):
+        response = self.client.post(
+            reverse("admin:accounting_lot_add"),
+            self.add_data(
+                unit=Unit.STUDY_CREDIT, amount_granted=1, points_per_credit=200
+            ),
+        )
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertIn("grant_type", response.context["adminform"].form.errors)
+        self.assertFalse(Lot.objects.exists())
+
+    def test_add_points_as_single_study_license_shows_error(self):
+        response = self.client.post(
+            reverse("admin:accounting_lot_add"),
+            self.add_data(grant_type=GrantType.STUDY_LICENSE),
+        )
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertIn("grant_type", response.context["adminform"].form.errors)
         self.assertFalse(Lot.objects.exists())
 
     def test_add_zero_amount_shows_error(self):
@@ -294,6 +323,7 @@ class GrantLotsToLabsActionTestCase(TestCase):
         self.assertNotIn(GrantType.STUDY_ALLOWANCE, choices)
         self.assertNotIn(GrantType.DEFICIT, choices)
         self.assertIn(GrantType.TOP_UP, choices)
+        self.assertIn(GrantType.STUDY_LICENSE, choices)
         # Styled like the Add lot form: admin form CSS, date widgets, aligned fieldset.
         self.assertContains(response, "admin/css/forms.css")
         self.assertContains(response, "admin/js/admin/DateTimeShortcuts.js")
@@ -354,7 +384,12 @@ class GrantLotsToLabsActionTestCase(TestCase):
         self.assertEqual(services.lab_balance(self.labs[1], Unit.STUDY_CREDIT), 2)
 
     def test_invalid_form_shows_errors_and_saves_nothing(self):
-        response = self.post("confirm", unit=Unit.STUDY_CREDIT, amount_granted=1)
+        response = self.post(
+            "confirm",
+            unit=Unit.STUDY_CREDIT,
+            grant_type=GrantType.STUDY_LICENSE,
+            amount_granted=1,
+        )
         self.assertEqual(response.status_code, HTTPStatus.OK)
         self.assertIn("points_per_credit", response.context["form"].errors)
         self.assertFalse(Lot.objects.exists())
