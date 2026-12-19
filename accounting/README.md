@@ -82,7 +82,7 @@ When logged in as an admin, open a lab's page at `/exp/labs/<id>/`. Below the li
 - Study-specific points (listed separately for each study)
 - Total points
 
-The totals include grants dated in the future.
+The balances are as of now. A grant dated in the future (such as a later month of a fee waiver) is not counted in any total until its date. It is listed under *Scheduled* instead, with its amount, what it is for, and the date it becomes available.
 
 **Admin pages**
 

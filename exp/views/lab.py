@@ -7,11 +7,12 @@ from django.contrib.auth.models import Group
 from django.db.models import Q
 from django.http import HttpResponseRedirect
 from django.shortcuts import get_object_or_404, reverse
+from django.utils import timezone
 from django.views import generic
 from django.views.generic.detail import SingleObjectMixin
 
 from accounting import services as accounting
-from accounting.models import Unit
+from accounting.models import Lot, Unit
 from accounts.models import User
 from exp.mixins.paginator_mixin import PaginatorMixin
 from exp.views.mixins import ResearcherLoginRequiredMixin, SingleObjectFetchProtocol
@@ -86,9 +87,13 @@ class LabDetailView(
         Points are split into the lab's unassigned points and each study's allowance,
         since a study can only spend its own (accounting spec D10). Study credits are
         grouped by how many points each credit gives a study when it is approved.
+
+        Balances are as of now: a lot granted for a later date, such as a later month of
+        a fee waiver (P26), is listed as scheduled and is not in any total until then.
         """
+        now = timezone.now()
         credits_by_points = {}
-        for lot in accounting.lot_balances(lab, Unit.STUDY_CREDIT):
+        for lot in accounting.lot_balances(lab, Unit.STUDY_CREDIT, at=now):
             # The credit deficit lot has no points_per_credit; it only affects the total.
             if lot.points_per_credit is not None and lot.balance:
                 credits_by_points[lot.points_per_credit] = (
@@ -96,18 +101,27 @@ class LabDetailView(
                 )
         unassigned = 0
         by_study = {}
-        for lot in accounting.lot_balances(lab, Unit.POINT).select_related("study"):
+        for lot in accounting.lot_balances(lab, Unit.POINT, at=now).select_related(
+            "study"
+        ):
             if lot.study is None:
                 unassigned += lot.balance
             else:
                 by_study[lot.study] = by_study.get(lot.study, 0) + lot.balance
         return {
-            "study_credits": accounting.lab_balance(lab, Unit.STUDY_CREDIT),
+            "study_credits": accounting.lab_balance(lab, Unit.STUDY_CREDIT, at=now),
             "study_credits_by_points": sorted(credits_by_points.items(), reverse=True),
-            "points_total": accounting.lab_balance(lab, Unit.POINT),
+            "points_total": accounting.lab_balance(lab, Unit.POINT, at=now),
             "points_unassigned": unassigned,
             "points_by_study": sorted(
                 by_study.items(), key=lambda item: item[0].name.lower()
+            ),
+            # Nothing can be spent from a lot before its granted_at, so what it holds
+            # now is what it will hold when it becomes available.
+            "scheduled": list(
+                Lot.objects.filter(lab=lab, granted_at__gt=now)
+                .select_related("study")
+                .order_by("granted_at", "unit", "id")
             ),
         }
 

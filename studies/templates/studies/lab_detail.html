@@ -184,7 +184,44 @@
                                     </tr>
                                 </tbody>
                             </table>
-                            <p class="text-muted small mb-0">Balances are the sum of the lab's ledger, including grants dated in the future. Nothing is charged against them yet. Study credits are not counted as points: a credit becomes study-specific points only when a study is approved.</p>
+                            {% if ledger_balances.scheduled %}
+                                <h3 class="h6 fw-bold mb-2">Scheduled</h3>
+                                <table class="table border-top mb-3" style="--bs-table-bg: var(--bs-card-cap-bg);">
+                                    <caption class="visually-hidden">Grants dated in the future. They are not in the totals above until the date they become available.</caption>
+                                    <thead>
+                                        <tr>
+                                            <th scope="col" class="fw-normal text-muted">Available from</th>
+                                            <th scope="col" class="fw-normal text-muted">For</th>
+                                            <th scope="col" class="fw-normal text-muted text-end">Amount</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {% for lot in ledger_balances.scheduled %}
+                                            <tr>
+                                                <td>{{ lot.granted_at|date:"N j, Y" }}</td>
+                                                <td>
+                                                    {% if lot.study %}
+                                                        <a href="{% url 'exp:study' pk=lot.study.pk %}">{{ lot.study.name }}</a>
+                                                    {% elif lot.unit == "POINT" %}
+                                                        Unassigned
+                                                        {% if lot.study_scope != "ANY" %}({{ lot.get_study_scope_display|lower }}){% endif %}
+                                                    {% else %}
+                                                        {{ lot.get_study_scope_display }}
+                                                    {% endif %}
+                                                </td>
+                                                <td class="text-end">
+                                                    {% if lot.unit == "POINT" %}
+                                                        {{ lot.amount_remaining }} point{{ lot.amount_remaining|pluralize }}
+                                                    {% else %}
+                                                        {{ lot.amount_remaining }} study credit{{ lot.amount_remaining|pluralize }} ({{ lot.points_per_credit }} points per credit)
+                                                    {% endif %}
+                                                </td>
+                                            </tr>
+                                        {% endfor %}
+                                    </tbody>
+                                </table>
+                            {% endif %}
+                            <p class="text-muted small mb-0">Balances are the sum of the lab's ledger as of now. Scheduled grants are not counted until the date they become available. Nothing is charged against the balances yet. Study credits are not counted as points: a credit becomes study-specific points only when a study is approved.</p>
                         </div>
                     </div>
                 {% endif %}
