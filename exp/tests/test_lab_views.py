@@ -1,10 +1,16 @@
+import re
+from datetime import timedelta
+from unittest import mock
+
+from django.template.defaultfilters import date as date_filter
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 from django_dynamic_fixture import G
 from guardian.shortcuts import assign_perm
 
 from accounting import services as accounting
-from accounting.models import GrantType, Unit
+from accounting.models import GrantType, StudyScope, Unit
 from accounts.backends import TWO_FACTOR_AUTH_SESSION_KEY
 from accounts.models import User
 from studies.models import Lab, Study, StudyType
@@ -90,9 +96,11 @@ class LabViewsTestCase(TestCase):
                 "points_total": 1200,
                 "points_unassigned": 1000,
                 "points_by_study": [(self.study, 200)],
+                "scheduled": [],
             },
         )
         self.assertContains(page, "Superusers only")
+        self.assertNotContains(page, "Available from")
         self.assertNotContains(
             page, '<td colspan="2" class="fst-italic ps-4">None</td>'
         )
@@ -151,6 +159,75 @@ class LabViewsTestCase(TestCase):
             r'<td class="border-bottom-0"></td>\s*</tr>\s*'
             r'<tr>\s*<td colspan="2" class="fst-italic ps-4">None</td>',
         )
+
+    # Lab detail view: a lot granted for a later date is scheduled, not in the totals
+    def testLabDetailListsFutureLotsAsScheduledOutsideTotals(self):
+        now = timezone.now()
+        accounting.grant(self.lab, 1000, Unit.POINT, GrantType.TOP_UP)
+        # Next month of a fee waiver (P26): a pool lot restricted to internal studies.
+        next_month = accounting.grant(
+            self.lab,
+            300,
+            Unit.POINT,
+            GrantType.COMPLIMENTARY,
+            granted_at=now + timedelta(days=31),
+            study_scope=StudyScope.INTERNAL_ONLY,
+        )
+        study_lot = accounting.grant(
+            self.lab,
+            50,
+            Unit.POINT,
+            GrantType.STUDY_ALLOWANCE,
+            study=self.study,
+            granted_at=now + timedelta(days=10),
+        )
+        credit_lot = accounting.grant(
+            self.lab,
+            2,
+            Unit.STUDY_CREDIT,
+            GrantType.COMPLIMENTARY,
+            points_per_credit=200,
+            granted_at=now + timedelta(days=62),
+        )
+
+        self.client.force_login(self.superuser)
+        page = self.client.get(self.lab_detail_url)
+        balances = page.context["ledger_balances"]
+        self.assertEqual(balances["points_total"], 1000)
+        self.assertEqual(balances["points_unassigned"], 1000)
+        self.assertEqual(balances["points_by_study"], [])
+        self.assertEqual(balances["study_credits"], 0)
+        self.assertEqual(balances["study_credits_by_points"], [])
+        self.assertEqual(balances["scheduled"], [study_lot, next_month, credit_lot])
+        content = page.content.decode()
+        self.assertIn("Scheduled</h3>", content)
+        self.assertRegex(
+            content,
+            r"Unassigned\s*\(internal studies only\)\s*</td>\s*"
+            r'<td class="text-end">\s*300 points',
+        )
+        # Templates show dates in local time; the filter called directly does not convert.
+        available_from = date_filter(
+            timezone.localtime(next_month.granted_at), "N j, Y"
+        )
+        self.assertIn(f"<td>{available_from}</td>", content)
+        self.assertRegex(
+            content,
+            rf">{re.escape(self.study.name)}</a>\s*</td>\s*"
+            r'<td class="text-end">\s*50 points',
+        )
+        self.assertIn("2 study credits (200 points per credit)", content)
+
+        # Once its date has passed, the lot is in the totals and no longer scheduled.
+        # Only the view's clock moves, so the session stays valid.
+        with mock.patch("exp.views.lab.timezone") as view_timezone:
+            view_timezone.now.return_value = now + timedelta(days=40)
+            balances = self.client.get(self.lab_detail_url).context["ledger_balances"]
+        self.assertEqual(balances["points_total"], 1350)
+        self.assertEqual(balances["points_unassigned"], 1300)
+        self.assertEqual(balances["points_by_study"], [(self.study, 50)])
+        self.assertEqual(balances["study_credits"], 0)
+        self.assertEqual(balances["scheduled"], [credit_lot])
 
     # Create lab view: can get as researcher
     def testCanGetCreateLabViewAsResearcher(self):
