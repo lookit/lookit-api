@@ -465,6 +465,10 @@ class CorrectLotActionTestCase(TestCase):
             reverse("admin:accounting_lot_change", args=[self.lot.pk])
         )
         self.assertContains(response, f'<a href="{self.url}">Correct this lot</a>')
+        # Django's own object tools, such as History, are still shown beside it.
+        self.assertContains(
+            response, reverse("admin:accounting_lot_history", args=[self.lot.pk])
+        )
 
     def test_change_page_has_no_link_for_a_deficit_or_expired_lot(self):
         deficit = make_deficit(self.lab, Unit.POINT, 3)

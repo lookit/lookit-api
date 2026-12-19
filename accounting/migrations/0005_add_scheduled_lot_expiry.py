@@ -8,37 +8,37 @@ from django.db import migrations
 # to CELERY_TIMEZONE, which isn't set, so it would be UTC.
 # Use a unique time entry so that it can be deleted by the reverse migration
 # without affecting other tasks.
-TWELVE_THIRTY_AM_CRONTAB_SCHEDULE = dict(
-    minute="30",
-    hour="0",
-    day_of_week="*",
-    day_of_month="*",
-    month_of_year="*",
-    timezone="America/New_York",
-)
-EXPIRY_PERIODIC_TASK = dict(
-    name="Nightly lot expiry",
-    task="accounting.tasks.expire_lots",
-)
+TWELVE_THIRTY_AM_CRONTAB_SCHEDULE = {
+    "minute": "30",
+    "hour": "0",
+    "day_of_week": "*",
+    "day_of_month": "*",
+    "month_of_year": "*",
+    "timezone": "America/New_York",
+}
+EXPIRY_PERIODIC_TASK = {
+    "name": "Nightly lot expiry",
+    "task": "accounting.tasks.expire_lots",
+}
 
 
 def create_scheduled_job(apps, schema_editor):
-    CrontabSchedule = apps.get_model("django_celery_beat", "CrontabSchedule")
-    PeriodicTask = apps.get_model("django_celery_beat", "PeriodicTask")
-    crontab_schedule, _ = CrontabSchedule.objects.get_or_create(
+    crontab_schedule_model = apps.get_model("django_celery_beat", "CrontabSchedule")
+    periodic_task_model = apps.get_model("django_celery_beat", "PeriodicTask")
+    crontab_schedule, _ = crontab_schedule_model.objects.get_or_create(
         **TWELVE_THIRTY_AM_CRONTAB_SCHEDULE
     )
-    PeriodicTask.objects.get_or_create(
-        **EXPIRY_PERIODIC_TASK, defaults=dict(crontab=crontab_schedule)
+    periodic_task_model.objects.get_or_create(
+        **EXPIRY_PERIODIC_TASK, defaults={"crontab": crontab_schedule}
     )
 
 
 def remove_scheduled_job(apps, schema_editor):
-    CrontabSchedule = apps.get_model("django_celery_beat", "CrontabSchedule")
-    PeriodicTask = apps.get_model("django_celery_beat", "PeriodicTask")
-    PeriodicTask.objects.filter(**EXPIRY_PERIODIC_TASK).delete()
+    crontab_schedule_model = apps.get_model("django_celery_beat", "CrontabSchedule")
+    periodic_task_model = apps.get_model("django_celery_beat", "PeriodicTask")
+    periodic_task_model.objects.filter(**EXPIRY_PERIODIC_TASK).delete()
     # Only safe because this crontab entry is used by this task alone; deleting it cascades.
-    CrontabSchedule.objects.filter(**TWELVE_THIRTY_AM_CRONTAB_SCHEDULE).delete()
+    crontab_schedule_model.objects.filter(**TWELVE_THIRTY_AM_CRONTAB_SCHEDULE).delete()
 
 
 class Migration(migrations.Migration):
