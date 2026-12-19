@@ -1,13 +1,16 @@
+from django import forms
 from django.contrib import admin, messages
-from django.core.exceptions import ValidationError
+from django.contrib.admin.utils import unquote
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.http import HttpResponseRedirect
 from django.template.response import TemplateResponse
-from django.urls import reverse
+from django.urls import path, reverse
 from django.utils import timezone
 
 from accounting import services
 from accounting.models import GrantType, LedgerEntry, Lot
+from studies.models import Study
 
 
 def grant_lot_to_lab(lot, lab, actor):
@@ -32,6 +35,45 @@ def grant_lot_to_lab(lot, lab, actor):
         created.consumption_priority = lot.consumption_priority
         created.save(update_fields=["consumption_priority", "modified_at"])
     return created
+
+
+class CorrectLotForm(forms.Form):
+    """The *Correct this lot* form: the arguments to services.correct_lot (P20)."""
+
+    amount = forms.IntegerField(
+        help_text="Negative to remove points or credits from this lot, for example a "
+        "grant to the wrong lab. Positive to restore what an earlier correction removed, "
+        "up to the amount granted.",
+    )
+    reason = forms.CharField(
+        widget=forms.Textarea(attrs={"rows": 3, "cols": 60}),
+        help_text="Saved on the ledger entry, which cannot be changed later. Say what was "
+        "wrong and who asked for the correction.",
+    )
+    study = forms.ModelChoiceField(
+        queryset=Study.objects.none(),
+        required=False,
+        help_text="Optional: the study this correction concerns, if any.",
+    )
+
+    def __init__(self, *args, lot, **kwargs):
+        super().__init__(*args, **kwargs)
+        amount = self.fields["amount"]
+        # Points beyond amount_granted are a new lot, of the paid type for a paid grant (P20).
+        amount.help_text += (
+            f" To give the lab more than that, {services.how_to_add_more(lot)}."
+        )
+        study = self.fields["study"]
+        if lot.study_id is not None:
+            # A study-scoped lot's corrections always name its own study.
+            study.queryset = Study.objects.filter(pk=lot.study_id)
+            study.initial = lot.study_id
+            study.disabled = True
+            study.help_text = (
+                "This lot belongs to one study, so its corrections name it."
+            )
+        else:
+            study.queryset = Study.objects.filter(lab_id=lot.lab_id).order_by("name")
 
 
 @admin.register(Lot)
@@ -125,6 +167,93 @@ class LotAdmin(admin.ModelAdmin):
     def has_delete_permission(self, request, obj=None):
         # Every lot has ledger rows (PROTECT), and lots are the balance record.
         return False
+
+    def get_urls(self):
+        # Ahead of the default URLs, whose change page matches any "<object_id>/...".
+        return [
+            path(
+                "<path:object_id>/correct/",
+                # admin_view admits only active staff signed in with 2FA (P11).
+                self.admin_site.admin_view(self.correct_lot_view),
+                name="accounting_lot_correct",
+            ),
+            *super().get_urls(),
+        ]
+
+    @staticmethod
+    def can_be_corrected(lot):
+        """Whether services.correct_lot accepts this lot at all (it checks the rest)."""
+        if lot.grant_type == GrantType.DEFICIT or lot.expired_at is not None:
+            return False
+        return lot.expires_at is None or lot.expires_at > timezone.now()
+
+    def change_view(self, request, object_id, form_url="", extra_context=None):
+        lot = self.get_object(request, unquote(object_id))
+        extra_context = extra_context or {}
+        if (
+            lot is not None
+            and self.has_change_permission(request, lot)
+            and self.can_be_corrected(lot)
+        ):
+            extra_context["correct_lot_url"] = reverse(
+                "admin:accounting_lot_correct", args=[lot.pk]
+            )
+        return super().change_view(request, object_id, form_url, extra_context)
+
+    def correct_lot_view(self, request, object_id):
+        """Write one ADJUSTMENT entry against this lot, by its staff member (P20)."""
+        lot = self.get_object(request, unquote(object_id))
+        if lot is None:
+            return self._get_obj_does_not_exist_redirect(request, self.opts, object_id)
+        if not self.has_change_permission(request, lot):
+            raise PermissionDenied
+        form = CorrectLotForm(request.POST or None, lot=lot)
+        if request.method == "POST" and form.is_valid():
+            try:
+                services.correct_lot(
+                    lot,
+                    form.cleaned_data["amount"],
+                    reason=form.cleaned_data["reason"],
+                    actor=request.user,
+                    study=form.cleaned_data["study"],
+                )
+            except (ValidationError, ValueError) as error:
+                form.add_error(None, error.args[0])
+            else:
+                self.message_user(
+                    request,
+                    f"Corrected the lot: it now holds {lot.amount_remaining} of the "
+                    f"{lot.amount_granted} granted.",
+                    messages.SUCCESS,
+                )
+                return HttpResponseRedirect(
+                    reverse("admin:accounting_lot_change", args=[lot.pk])
+                )
+
+        fields = tuple(form.fields)
+        # What correct_lot starts from, which is not the cache if the two have drifted.
+        ledger_sum = services.lot_ledger_sum(lot)
+        context = {
+            **self.admin_site.each_context(request),
+            "title": "Correct this lot",
+            "opts": self.opts,
+            "original": lot,
+            "ledger_sum": ledger_sum,
+            "out_of_range": not 0 <= ledger_sum <= lot.amount_granted,
+            "can_be_corrected": self.can_be_corrected(lot),
+            "how_to_add_more": services.how_to_add_more(lot, same_terms=False),
+            "form": form,
+            "adminform": admin.helpers.AdminForm(
+                form,
+                [(None, {"fields": fields})],
+                prepopulated_fields={},
+                model_admin=self,
+            ),
+            "media": self.media + form.media,
+        }
+        return TemplateResponse(
+            request, "admin/accounting/lot/correct_lot.html", context
+        )
 
 
 class GrantLotsToLabsMixin:

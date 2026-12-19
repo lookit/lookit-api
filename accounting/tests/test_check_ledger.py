@@ -1,5 +1,6 @@
 import uuid
 from collections import defaultdict
+from datetime import timedelta
 from io import StringIO
 
 from django.core.management import CommandError, call_command
@@ -7,7 +8,7 @@ from django.test import TestCase
 from django.utils import timezone
 
 from accounting import services
-from accounting.invariants import check_invariants
+from accounting.invariants import EXPIRY, check_invariants
 from accounting.models import EntryType, GrantType, LedgerEntry, Lot, StudyScope, Unit
 from accounting.tests import drop_constraint, make_deficit, make_lab, make_study
 
@@ -171,6 +172,30 @@ class CheckLedgerTestCase(TestCase):
             study_scope=StudyScope.INTERNAL_ONLY
         )
         self.assertViolations({17: [on_internal.pk, on_external.pk]})
+
+    def test_expired_lot_with_a_positive_balance(self):
+        Lot.objects.filter(pk=self.point_lot.pk).update(expired_at=timezone.now())
+        self.assertViolations({EXPIRY: [self.point_lot.pk]})
+        err = StringIO()
+        with self.assertRaises(CommandError):
+            call_command("check_ledger", stdout=StringIO(), stderr=err)
+        self.assertIn(
+            "Expiry check: 1 expired lot(s) that still hold a positive balance",
+            err.getvalue(),
+        )
+
+    def test_expired_lot_at_zero_passes(self):
+        lot = services.grant(
+            self.lab,
+            5,
+            Unit.POINT,
+            GrantType.TOP_UP,
+            granted_at=timezone.now() - timedelta(days=2),
+            expires_at=timezone.now() - timedelta(days=1),
+        )
+        services.expire_lot(lot)
+        self.assertEqual(lot.amount_remaining, 0)
+        self.assertEqual(check_invariants(), [])
 
     def test_reports_every_violation(self):
         Lot.objects.filter(pk=self.point_lot.pk).update(amount_remaining=9)

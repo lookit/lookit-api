@@ -1,10 +1,14 @@
+import uuid
+from datetime import timedelta
 from http import HTTPStatus
 from unittest import mock
 
 from django.contrib.admin.sites import site
 from django.contrib.auth.models import Permission
+from django.contrib.messages import get_messages
 from django.test import RequestFactory, TestCase
 from django.urls import reverse
+from django.utils import timezone
 
 from accounting import services
 from accounting.models import EntryType, GrantType, LedgerEntry, Lot, StudyScope, Unit
@@ -79,6 +83,7 @@ class AccountingAdminTestCase(TestCase):
             reverse("admin:accounting_lot_add"),
             self.add_data(
                 unit=Unit.STUDY_CREDIT,
+                grant_type=GrantType.STUDY_LICENSE,
                 amount_granted=1,
                 study_scope=StudyScope.EXTERNAL_ONLY,
                 points_per_credit=100,
@@ -92,7 +97,11 @@ class AccountingAdminTestCase(TestCase):
     def test_add_credit_without_points_per_credit_shows_error(self):
         response = self.client.post(
             reverse("admin:accounting_lot_add"),
-            self.add_data(unit=Unit.STUDY_CREDIT, amount_granted=1),
+            self.add_data(
+                unit=Unit.STUDY_CREDIT,
+                grant_type=GrantType.STUDY_LICENSE,
+                amount_granted=1,
+            ),
         )
         self.assertEqual(response.status_code, HTTPStatus.OK)
         self.assertIn("points_per_credit", response.context["adminform"].form.errors)
@@ -109,10 +118,34 @@ class AccountingAdminTestCase(TestCase):
     def test_add_credit_with_study_shows_error(self):
         response = self.client.post(
             reverse("admin:accounting_lot_add"),
-            self.add_data(unit=Unit.STUDY_CREDIT, study=self.study.pk),
+            self.add_data(
+                unit=Unit.STUDY_CREDIT,
+                grant_type=GrantType.STUDY_LICENSE,
+                study=self.study.pk,
+            ),
         )
         self.assertEqual(response.status_code, HTTPStatus.OK)
         self.assertIn("study", response.context["adminform"].form.errors)
+        self.assertFalse(Lot.objects.exists())
+
+    def test_add_credits_as_top_up_shows_error(self):
+        response = self.client.post(
+            reverse("admin:accounting_lot_add"),
+            self.add_data(
+                unit=Unit.STUDY_CREDIT, amount_granted=1, points_per_credit=200
+            ),
+        )
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertIn("grant_type", response.context["adminform"].form.errors)
+        self.assertFalse(Lot.objects.exists())
+
+    def test_add_points_as_single_study_license_shows_error(self):
+        response = self.client.post(
+            reverse("admin:accounting_lot_add"),
+            self.add_data(grant_type=GrantType.STUDY_LICENSE),
+        )
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertIn("grant_type", response.context["adminform"].form.errors)
         self.assertFalse(Lot.objects.exists())
 
     def test_add_zero_amount_shows_error(self):
@@ -294,6 +327,7 @@ class GrantLotsToLabsActionTestCase(TestCase):
         self.assertNotIn(GrantType.STUDY_ALLOWANCE, choices)
         self.assertNotIn(GrantType.DEFICIT, choices)
         self.assertIn(GrantType.TOP_UP, choices)
+        self.assertIn(GrantType.STUDY_LICENSE, choices)
         # Styled like the Add lot form: admin form CSS, date widgets, aligned fieldset.
         self.assertContains(response, "admin/css/forms.css")
         self.assertContains(response, "admin/js/admin/DateTimeShortcuts.js")
@@ -354,7 +388,12 @@ class GrantLotsToLabsActionTestCase(TestCase):
         self.assertEqual(services.lab_balance(self.labs[1], Unit.STUDY_CREDIT), 2)
 
     def test_invalid_form_shows_errors_and_saves_nothing(self):
-        response = self.post("confirm", unit=Unit.STUDY_CREDIT, amount_granted=1)
+        response = self.post(
+            "confirm",
+            unit=Unit.STUDY_CREDIT,
+            grant_type=GrantType.STUDY_LICENSE,
+            amount_granted=1,
+        )
         self.assertEqual(response.status_code, HTTPStatus.OK)
         self.assertIn("points_per_credit", response.context["form"].errors)
         self.assertFalse(Lot.objects.exists())
@@ -395,3 +434,221 @@ class GrantLotsToLabsActionTestCase(TestCase):
 
         self.post("confirm")
         self.assertFalse(Lot.objects.exists())
+
+
+class CorrectLotActionTestCase(TestCase):
+    """The *Correct this lot* page on a lot's change page, which calls correct_lot (P20)."""
+
+    def setUp(self):
+        self.client = Force2FAClient()
+        self.admin_user = User.objects.create_superuser("correct-admin", "pw")
+        GoogleAuthenticatorTOTP.objects.create(user=self.admin_user, activated=True)
+        self.client.force_login(self.admin_user)
+        self.lab = make_lab()
+        self.study = make_study(self.lab)
+        self.lot = services.grant(self.lab, 100, Unit.POINT, GrantType.REFERRAL_BONUS)
+        self.url = reverse("admin:accounting_lot_correct", args=[self.lot.pk])
+
+    def adjustments(self):
+        return LedgerEntry.objects.filter(entry_type=EntryType.ADJUSTMENT)
+
+    def test_add_form_explains_paid_grant_types(self):
+        response = self.client.get(reverse("admin:accounting_lot_add"))
+        self.assertContains(response, "must be Membership, Single-study license")
+        self.assertContains(
+            response, "or Top-up (extra points bought on top of either)"
+        )
+        self.assertContains(response, "cannot be changed after creation")
+
+    def test_change_page_links_to_the_correction(self):
+        response = self.client.get(
+            reverse("admin:accounting_lot_change", args=[self.lot.pk])
+        )
+        self.assertContains(response, f'<a href="{self.url}">Correct this lot</a>')
+
+    def test_change_page_has_no_link_for_a_deficit_or_expired_lot(self):
+        deficit = make_deficit(self.lab, Unit.POINT, 3)
+        now = timezone.now()
+        expired = services.grant(
+            self.lab,
+            10,
+            Unit.POINT,
+            GrantType.TOP_UP,
+            granted_at=now - timedelta(days=2),
+            expires_at=now - timedelta(days=1),
+        )
+        for lot in (deficit, expired):
+            response = self.client.get(
+                reverse("admin:accounting_lot_change", args=[lot.pk])
+            )
+            self.assertEqual(response.status_code, HTTPStatus.OK)
+            self.assertNotContains(response, "Correct this lot")
+
+    def test_form_takes_amount_reason_and_a_study_of_the_lab(self):
+        make_study(make_lab())
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        form = response.context["form"]
+        self.assertEqual(set(form.fields), {"amount", "reason", "study"})
+        self.assertTrue(form.fields["reason"].required)
+        self.assertFalse(form.fields["study"].required)
+        self.assertEqual(list(form.fields["study"].queryset), [self.study])
+        self.assertContains(response, "admin/css/forms.css")
+        self.assertContains(response, "It holds 100 of the 100 granted.")
+        self.assertIn(
+            "To give the lab more than that, grant a new Adjustment lot.",
+            form.fields["amount"].help_text,
+        )
+
+    def test_a_paid_lot_says_to_grant_its_own_type(self):
+        now = timezone.now()
+        top_up = services.grant(self.lab, 10, Unit.POINT, GrantType.TOP_UP)
+        response = self.client.get(
+            reverse("admin:accounting_lot_correct", args=[top_up.pk])
+        )
+        self.assertIn(
+            "To give the lab more than that, grant a new Top-up lot with the same "
+            "terms, so it can be linked to the same purchase.",
+            response.context["form"].fields["amount"].help_text,
+        )
+
+        expired = services.grant(
+            self.lab,
+            10,
+            Unit.POINT,
+            GrantType.TOP_UP,
+            granted_at=now - timedelta(days=2),
+            expires_at=now - timedelta(days=1),
+        )
+        response = self.client.get(
+            reverse("admin:accounting_lot_correct", args=[expired.pk])
+        )
+        self.assertContains(
+            response,
+            "To give the lab points or credits, grant a new Top-up lot, so it can be "
+            "linked to the same purchase.",
+        )
+
+    def test_writes_the_correction_as_the_staff_member(self):
+        response = self.client.post(
+            self.url,
+            {"amount": -40, "reason": "Referral was invalid", "study": self.study.pk},
+        )
+        self.assertRedirects(
+            response,
+            reverse("admin:accounting_lot_change", args=[self.lot.pk]),
+            fetch_redirect_response=False,
+        )
+        entry = self.adjustments().get()
+        self.assertEqual(entry.lot, self.lot)
+        self.assertEqual(entry.amount, -40)
+        self.assertEqual(entry.memo, "Referral was invalid")
+        self.assertEqual(entry.created_by, self.admin_user)
+        self.assertEqual(entry.study, self.study)
+        self.lot.refresh_from_db()
+        self.assertEqual(self.lot.amount_remaining, 60)
+        messages_sent = [str(m) for m in get_messages(response.wsgi_request)]
+        self.assertEqual(
+            messages_sent, ["Corrected the lot: it now holds 60 of the 100 granted."]
+        )
+
+    def test_study_scoped_lot_always_names_its_study(self):
+        allowance = services.grant(
+            self.lab, 50, Unit.POINT, GrantType.STUDY_ALLOWANCE, study=self.study
+        )
+        other_study = make_study(self.lab)
+        url = reverse("admin:accounting_lot_correct", args=[allowance.pk])
+        form = self.client.get(url).context["form"]
+        self.assertTrue(form.fields["study"].disabled)
+
+        # A different study posted anyway is ignored.
+        self.client.post(
+            url, {"amount": -5, "reason": "Over-assigned", "study": other_study.pk}
+        )
+        self.assertEqual(self.adjustments().get().study, self.study)
+
+    def test_requires_a_reason(self):
+        response = self.client.post(self.url, {"amount": -40, "reason": "  "})
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertIn("reason", response.context["form"].errors)
+        self.assertFalse(self.adjustments().exists())
+
+    def test_shows_what_correct_lot_refuses(self):
+        for amount, message in (
+            (1, "at most 0 can be restored to it"),
+            (-101, "at most 100 can be removed from it"),
+            (0, "non-zero whole number"),
+        ):
+            response = self.client.post(self.url, {"amount": amount, "reason": "Typo"})
+            self.assertEqual(response.status_code, HTTPStatus.OK)
+            self.assertIn(message, str(response.context["form"].non_field_errors()))
+            self.assertContains(response, message)
+        self.assertFalse(self.adjustments().exists())
+
+    def test_starts_from_the_ledger_sum_when_the_cache_has_drifted(self):
+        Lot.objects.filter(pk=self.lot.pk).update(amount_remaining=55)
+        response = self.client.get(self.url)
+        self.assertContains(response, "It holds 100 of the 100 granted.")
+        self.assertContains(
+            response, "but its cached balance (amount_remaining) is 55."
+        )
+        self.assertNotContains(response, "this lot can hold")
+
+        response = self.client.post(self.url, {"amount": -80, "reason": "Typo"})
+        messages_sent = [str(m) for m in get_messages(response.wsgi_request)]
+        self.assertEqual(
+            messages_sent, ["Corrected the lot: it now holds 20 of the 100 granted."]
+        )
+
+    def test_explains_a_ledger_sum_outside_what_the_lot_can_hold(self):
+        LedgerEntry.objects.create(
+            lab=self.lab,
+            lot=self.lot,
+            unit=Unit.POINT,
+            amount=25,
+            entry_type=EntryType.ADJUSTMENT,
+            group_id=uuid.uuid4(),
+            effective_at=timezone.now(),
+            lot_balance_after=125,
+        )
+        response = self.client.get(self.url)
+        self.assertContains(response, "125 is outside the 0 to 100 this lot can hold")
+
+        response = self.client.post(self.url, {"amount": -10, "reason": "Bad row"})
+        self.assertContains(response, "the amount must be from -125 to -25.")
+        self.assertEqual(self.adjustments().count(), 1)
+
+    def test_refused_to_non_staff(self):
+        user = User.objects.create_user("not-staff", "pw")
+        GoogleAuthenticatorTOTP.objects.create(user=user, activated=True)
+        client = Force2FAClient()
+        client.force_login(user)
+
+        for response in (
+            client.get(self.url),
+            client.post(self.url, {"amount": -40, "reason": "Wrong lab"}),
+        ):
+            self.assertEqual(response.status_code, HTTPStatus.FOUND)
+            self.assertTrue(response["Location"].startswith(reverse("admin:login")))
+        self.assertFalse(self.adjustments().exists())
+
+    def test_refused_to_staff_without_change_lot_permission(self):
+        staff = User.objects.create_user("view-only-staff", "pw")
+        staff.is_staff = True
+        staff.save()
+        staff.user_permissions.add(Permission.objects.get(codename="view_lot"))
+        GoogleAuthenticatorTOTP.objects.create(user=staff, activated=True)
+        client = Force2FAClient()
+        client.force_login(staff)
+
+        response = client.get(
+            reverse("admin:accounting_lot_change", args=[self.lot.pk])
+        )
+        self.assertEqual(response.status_code, HTTPStatus.OK)
+        self.assertNotContains(response, "Correct this lot")
+        for response in (
+            client.get(self.url),
+            client.post(self.url, {"amount": -40, "reason": "Wrong lab"}),
+        ):
+            self.assertEqual(response.status_code, HTTPStatus.FORBIDDEN)
+        self.assertFalse(self.adjustments().exists())

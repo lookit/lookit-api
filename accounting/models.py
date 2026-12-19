@@ -24,9 +24,14 @@ class GrantType(models.TextChoices):
     if the grant type is 'study allowance', then the points must be linked to a specific study.
     The 'deficit' type is created on demand when a lab overdraws (it cannot actually be
     'granted' by an admin).
+
+    The paid types are 'membership', 'single-study license' (the study credits a lab buys
+    without a membership) and 'top-up' (extra points bought on top of a membership or a
+    single-study license). A license is always study credits and a top-up is always points.
     """
 
     MEMBERSHIP = "MEMBERSHIP", "Membership"
+    STUDY_LICENSE = "STUDY_LICENSE", "Single-study license"
     TOP_UP = "TOP_UP", "Top-up"
     REFERRAL_BONUS = "REFERRAL_BONUS", "Referral bonus"
     PROMOTIONAL = "PROMOTIONAL", "Promotional"
@@ -34,6 +39,13 @@ class GrantType(models.TextChoices):
     ADJUSTMENT = "ADJUSTMENT", "Adjustment"
     STUDY_ALLOWANCE = "STUDY_ALLOWANCE", "Study allowance"
     DEFICIT = "DEFICIT", "Deficit"
+
+
+# The grant types a lab pays for (P9). Stage 3 links every lot of these types to its purchase
+# or membership term, and a shortfall on one is granted with the same type (P20).
+PAID_GRANT_TYPES = frozenset(
+    {GrantType.MEMBERSHIP, GrantType.STUDY_LICENSE, GrantType.TOP_UP}
+)
 
 
 class StudyScope(models.TextChoices):
@@ -58,7 +70,7 @@ class StudyScope(models.TextChoices):
 
 
 class EntryType(models.TextChoices):
-    """Reason for the adjustment to point/credit balance in the ledger.
+    """Reason for a change to a point/credit balance in the ledger.
 
     Grant = Awarded (positive).
     Consume = Used (negative).
@@ -117,7 +129,14 @@ class Lot(models.Model):
         help_text="The study this allowance belongs to. This is always empty for study credits, "
         "and empty for points that are not applied to a specific study.",
     )
-    grant_type = models.CharField(max_length=32, choices=GrantType.choices)
+    grant_type = models.CharField(
+        max_length=32,
+        choices=GrantType.choices,
+        help_text="Anything the lab paid for must be Membership, Single-study license "
+        "(study credits bought without a membership) or Top-up (extra points bought on "
+        "top of either): paid grants will be linked to their purchase by grant type, and "
+        "the grant type cannot be changed after creation.",
+    )
     amount_granted = models.PositiveIntegerField(
         help_text="Cannot be changed after creation."
     )
@@ -144,8 +163,9 @@ class Lot(models.Model):
         null=True,
         blank=True,
         help_text="Study credits only, and required for them: the points each credit in "
-        "this lot gives a study when it is approved (for example 200 for a single study, "
-        "100 for a single external study). Cannot be changed after creation.",
+        "this lot gives a study when it is approved (200 for a single internal study "
+        "license, 100 for a single external study license). Cannot be changed after "
+        "creation.",
     )
     created_by = models.ForeignKey(
         "accounts.User", null=True, blank=True, on_delete=models.SET_NULL
@@ -231,6 +251,7 @@ class Lot(models.Model):
     def clean(self):
         errors = {
             **self._amount_errors(),
+            **self._grant_type_errors(),
             **self._study_errors(),
             **self._points_per_credit_errors(),
             **self._date_errors(),
@@ -246,6 +267,28 @@ class Lot(models.Model):
         ):
             return {"amount_granted": "A grant must be for at least one unit."}
         return {}
+
+    def _grant_type_errors(self):
+        # A license is credits and a top-up is points (P9). Checked for new lots only, so
+        # a lot granted before this rule existed can still be edited.
+        if not self._state.adding or not self.unit:
+            return {}
+        if (
+            self.grant_type == GrantType.STUDY_LICENSE
+            and self.unit != Unit.STUDY_CREDIT
+        ):
+            message = (
+                "A single-study license is study credits. Extra points bought on top "
+                "of a license are a Top-up."
+            )
+        elif self.grant_type == GrantType.TOP_UP and self.unit != Unit.POINT:
+            message = (
+                "A top-up is points. Study credits bought without a membership are a "
+                "Single-study license."
+            )
+        else:
+            return {}
+        return {"grant_type": message}
 
     def _study_errors(self):
         # Later checks on the same field replace earlier ones, so the last is shown.

@@ -35,7 +35,7 @@
                 {% for field in form %}{{ field.as_hidden }}{% endfor %}
                 <p>
                     <strong>Grant this to each of the {{ labs|length }} lab(s) below?</strong>
-                    Each lab gets its own lot. Ledger entries cannot be deleted, so a mistake has to be corrected with an adjustment.
+                    Each lab gets its own lot. Ledger entries cannot be deleted, so a mistake has to be fixed with <em>Correct this lot</em> on the lot's page, or with a new lot.
                 </p>
             {% else %}
                 <input type="hidden" name="_grant_step" value="review">

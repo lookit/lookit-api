@@ -96,6 +96,42 @@ class GrantTestCase(TestCase):
         with self.assertRaises(ValueError):
             services.grant(self.lab, 1, Unit.POINT, GrantType.DEFICIT)
 
+    def test_single_study_license_must_be_credits(self):
+        with self.assertRaises(ValidationError) as caught:
+            services.grant(self.lab, 200, Unit.POINT, GrantType.STUDY_LICENSE)
+        self.assertIn("grant_type", caught.exception.message_dict)
+        self.assertFalse(Lot.objects.exists())
+        lot = services.grant(
+            self.lab,
+            1,
+            Unit.STUDY_CREDIT,
+            GrantType.STUDY_LICENSE,
+            points_per_credit=200,
+        )
+        self.assertEqual(lot.get_grant_type_display(), "Single-study license")
+
+    def test_top_up_must_be_points(self):
+        with self.assertRaises(ValidationError) as caught:
+            services.grant(
+                self.lab, 1, Unit.STUDY_CREDIT, GrantType.TOP_UP, points_per_credit=200
+            )
+        self.assertIn("grant_type", caught.exception.message_dict)
+        self.assertFalse(Lot.objects.exists())
+
+    def test_existing_top_up_credit_lot_still_validates(self):
+        # A lot granted before the rule existed must stay editable.
+        lot = services.grant(
+            self.lab,
+            1,
+            Unit.STUDY_CREDIT,
+            GrantType.COMPLIMENTARY,
+            points_per_credit=200,
+        )
+        Lot.objects.filter(pk=lot.pk).update(grant_type=GrantType.TOP_UP)
+        lot.refresh_from_db()
+        lot.notes = "Invoice 123"
+        lot.full_clean()
+
     def test_study_credit_with_study_rejected(self):
         # Invariant 8, refused before the database is reached.
         with self.assertRaises(ValidationError):
@@ -111,14 +147,18 @@ class GrantTestCase(TestCase):
 
     def test_points_per_credit_required_for_credits(self):
         with self.assertRaises(ValidationError):
-            services.grant(self.lab, 1, Unit.STUDY_CREDIT, GrantType.TOP_UP)
+            services.grant(self.lab, 1, Unit.STUDY_CREDIT, GrantType.STUDY_LICENSE)
         self.assertFalse(Lot.objects.exists())
         points = services.grant(self.lab, 1, Unit.POINT, GrantType.TOP_UP)
         self.assertIsNone(points.points_per_credit)
 
     def test_points_per_credit_can_be_given(self):
         lot = services.grant(
-            self.lab, 1, Unit.STUDY_CREDIT, GrantType.TOP_UP, points_per_credit=100
+            self.lab,
+            1,
+            Unit.STUDY_CREDIT,
+            GrantType.STUDY_LICENSE,
+            points_per_credit=100,
         )
         lot.refresh_from_db()
         self.assertEqual(lot.points_per_credit, 100)
@@ -132,13 +172,17 @@ class GrantTestCase(TestCase):
 
     def test_study_scope(self):
         default = services.grant(
-            self.lab, 1, Unit.STUDY_CREDIT, GrantType.TOP_UP, points_per_credit=200
+            self.lab,
+            1,
+            Unit.STUDY_CREDIT,
+            GrantType.STUDY_LICENSE,
+            points_per_credit=200,
         )
         external_only = services.grant(
             self.lab,
             1,
             Unit.STUDY_CREDIT,
-            GrantType.TOP_UP,
+            GrantType.STUDY_LICENSE,
             study_scope=StudyScope.EXTERNAL_ONLY,
             points_per_credit=200,
         )
