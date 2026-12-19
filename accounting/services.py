@@ -262,6 +262,50 @@ def how_to_add_more(lot: Lot, *, same_terms: bool = True) -> str:
     return f"grant a new {label} lot{terms}, so it can be linked to the same purchase"
 
 
+def _correction_study(lot: Lot, study):
+    """The study a correction to ``lot`` is written against, per correct_lot's rules.
+
+    Defaults to the lot's own study, which is None for a lab-level lot. Raises ValueError
+    for a study the lot can't be corrected against.
+    """
+    if study is None:
+        return lot.study
+    if lot.study_id is not None and study.pk != lot.study_id:
+        raise ValueError(
+            "This lot belongs to one study, so a correction to it can only name that study."
+        )
+    if study.lab_id != lot.lab_id:
+        raise ValueError("The study must belong to the lot's lab.")
+    return study
+
+
+def _check_correction_result(lot: Lot, held: int, amount: int) -> None:
+    """Raise ValueError unless correcting ``lot`` by ``amount`` leaves it in range.
+
+    ``held`` is the lot's ledger sum. The result must be between 0 and ``amount_granted``.
+    If ``held`` is already outside that range, the error says so and gives the amounts that
+    would bring it back.
+    """
+    result = held + amount
+    if not 0 <= held <= lot.amount_granted and not 0 <= result <= lot.amount_granted:
+        raise ValueError(
+            f"The ledger entries for this lot add up to {held}, outside the 0 to "
+            f"{lot.amount_granted} it can hold. A correction must bring it back into "
+            f"that range, so the amount must be from {-held} to "
+            f"{lot.amount_granted - held}."
+        )
+    if result < 0:
+        raise ValueError(
+            f"This lot holds {held}, so at most {held} can be removed from it."
+        )
+    if result > lot.amount_granted:
+        raise ValueError(
+            f"This lot holds {held} of the {lot.amount_granted} granted, so at most "
+            f"{lot.amount_granted - held} can be restored to it. To add more, "
+            f"{how_to_add_more(lot)}."
+        )
+
+
 def correct_lot(
     lot: Lot, amount: int, *, reason: str, actor, study=None
 ) -> LedgerEntry:
@@ -307,14 +351,7 @@ def correct_lot(
             "A deficit lot cannot be corrected: only a grant settles a deficit. "
             "Grant a new Adjustment lot instead."
         )
-    if study is None:
-        study = lot.study
-    elif lot.study_id is not None and study.pk != lot.study_id:
-        raise ValueError(
-            "This lot belongs to one study, so a correction to it can only name that study."
-        )
-    elif study.lab_id != lot.lab_id:
-        raise ValueError("The study must belong to the lot's lab.")
+    study = _correction_study(lot, study)
 
     with transaction.atomic():
         lot.refresh_from_db(from_queryset=Lot.objects.select_for_update())
@@ -327,27 +364,7 @@ def correct_lot(
                 f"{how_to_add_more(lot, same_terms=False)}."
             )
         held = lot_ledger_sum(lot)
-        result = held + amount
-        if (
-            not 0 <= held <= lot.amount_granted
-            and not 0 <= result <= lot.amount_granted
-        ):
-            raise ValueError(
-                f"The ledger entries for this lot add up to {held}, outside the 0 to "
-                f"{lot.amount_granted} it can hold. A correction must bring it back into "
-                f"that range, so the amount must be from {-held} to "
-                f"{lot.amount_granted - held}."
-            )
-        if result < 0:
-            raise ValueError(
-                f"This lot holds {held}, so at most {held} can be removed from it."
-            )
-        if result > lot.amount_granted:
-            raise ValueError(
-                f"This lot holds {held} of the {lot.amount_granted} granted, so at most "
-                f"{lot.amount_granted - held} can be restored to it. To add more, "
-                f"{how_to_add_more(lot)}."
-            )
+        _check_correction_result(lot, held, amount)
         # _post adds ``amount`` to this and saves the result, which is in range.
         lot.amount_remaining = held
         return _post(
