@@ -1,4 +1,6 @@
 from celery.utils.log import get_task_logger
+from django.db.models import Sum, Value
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 from accounting import services
@@ -17,11 +19,14 @@ def expire_lots():
     night. Its time relative to the nightly settlement job does not matter (§8). The beat
     schedule is registered in accounting/migrations.
     """
-    lapsed = Lot.objects.filter(
-        expires_at__lte=timezone.now(),
-        expired_at__isnull=True,
-        amount_remaining__gt=0,
-    ).order_by("pk")
+    # By ledger sum, as expire_lot expires, so a lot whose cached amount_remaining has
+    # drifted to 0 or below is still expired.
+    lapsed = (
+        Lot.objects.filter(expires_at__lte=timezone.now(), expired_at__isnull=True)
+        .annotate(ledger_sum=Coalesce(Sum("entries__amount"), Value(0)))
+        .filter(ledger_sum__gt=0)
+        .order_by("pk")
+    )
     expired = failed = 0
     for lot in lapsed.iterator():
         try:
