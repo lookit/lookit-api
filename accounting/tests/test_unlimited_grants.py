@@ -280,7 +280,7 @@ class CommandTestCase(TestCase):
 
     def run_command(self, name, *args):
         out, err = StringIO(), StringIO()
-        call_command(name, *args, stdout=out, stderr=err)
+        call_command(name, *args, stdout=out, stderr=err, no_color=True)
         return out.getvalue(), err.getvalue()
 
     def lab_args(self, labs=None):
@@ -416,6 +416,7 @@ class GrantUnlimitedCreditsCommandTestCase(CommandTestCase):
                     *self.period,
                     stdout=StringIO(),
                     stderr=err,
+                    no_color=True,
                 )
         self.assertIn(f"{self.label(self.labs[0])}: not granted. Boom.", err.getvalue())
         self.assertEqual([lot.lab for lot in Lot.objects.all()], [self.labs[1]])
@@ -502,6 +503,7 @@ class GrantInterimMembershipCommandTestCase(CommandTestCase):
                 self.staff.username,
                 stdout=StringIO(),
                 stderr=err,
+                no_color=True,
             )
         self.assertIn(
             f"Skipped: {self.labs[0].name} already holds unlimited study credits",

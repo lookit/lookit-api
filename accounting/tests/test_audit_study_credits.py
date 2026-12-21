@@ -80,7 +80,9 @@ class StudyCreditAuditTestCase(TestCase):
 
     def audit(self, *args):
         out, err = StringIO(), StringIO()
-        call_command("audit_study_credits", *args, stdout=out, stderr=err)
+        call_command(
+            "audit_study_credits", *args, stdout=out, stderr=err, no_color=True
+        )
         return out.getvalue(), err.getvalue()
 
     def assertAuditFails(self, count, *args):
@@ -88,7 +90,13 @@ class StudyCreditAuditTestCase(TestCase):
         with self.assertRaisesMessage(
             CommandError, f"Study credit audit failed: {count} violation(s)."
         ):
-            call_command("audit_study_credits", *args, stdout=StringIO(), stderr=err)
+            call_command(
+                "audit_study_credits",
+                *args,
+                stdout=StringIO(),
+                stderr=err,
+                no_color=True,
+            )
         return err.getvalue()
 
 
