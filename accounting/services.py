@@ -12,20 +12,33 @@ from zoneinfo import ZoneInfo
 from dateutil.relativedelta import relativedelta
 from django.conf import settings
 from django.db import transaction
-from django.db.models import F, Q, QuerySet, Sum, Value
+from django.db.models import Case, F, IntegerField, Q, QuerySet, Sum, Value, When
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 from accounting.models import (
     PAID_GRANT_TYPES,
     UNLIMITED_REFUSED_GRANT_TYPES,
+    AssignmentStatus,
     EntryType,
     GrantType,
     LedgerEntry,
     Lot,
+    StudyCreditAssignment,
     StudyScope,
     Unit,
 )
+
+# Where the submission gate's refusal sends a researcher for study credits.
+SUPPORT_CONTACT = "CHS staff at support@childrenhelpingscience.org"
+
+
+class InsufficientStudyCredits(RuntimeError):
+    """The lab cannot admit a study for submission (P13).
+
+    A RuntimeError, so a failed submit or resubmit surfaces to the researcher the same way
+    as the other ``before``-hook failures on Study (check_if_built and the rest).
+    """
 
 
 def _require_unit(unit) -> str:
@@ -514,6 +527,470 @@ def describe_unlimited_lot(lot: Lot) -> str:
         parts.append(f"({StudyScope(lot.study_scope).label.lower()})")
     parts.append(f"until {format_day(unlimited_last_day(lot))}")
     return " ".join(parts)
+
+
+def _active_at(at) -> Q:
+    """Lots that are spendable at ``at`` as far as dates go (P1)."""
+    return (
+        Q(granted_at__lte=at)
+        & (Q(expires_at__isnull=True) | Q(expires_at__gt=at))
+        & (Q(expired_at__isnull=True) | Q(expired_at__gt=at))
+    )
+
+
+def _scope_rank() -> Case:
+    """0 for a lot scoped to ``study``'s own type, 1 for an ``ANY`` lot (P1, P13)."""
+    return Case(
+        When(study_scope=StudyScope.ANY, then=Value(1)),
+        default=Value(0),
+        output_field=IntegerField(),
+    )
+
+
+def _credit_lots(lab, *, at, study=None, unlimited: bool) -> QuerySet:
+    """The lab's active credit lots of one tier, in the gate's order (P1, P13).
+
+    Finite lots exclude the credit deficit lot. With ``study``, only lots whose scope
+    covers it, the study's own type first.
+    """
+    lots = Lot.objects.filter(
+        _active_at(at), lab=lab, unit=Unit.STUDY_CREDIT, is_unlimited=unlimited
+    ).exclude(grant_type=GrantType.DEFICIT)
+    order = [
+        "consumption_priority",
+        F("expires_at").asc(nulls_last=True),
+        "granted_at",
+        "id",
+    ]
+    if study is not None:
+        lots = lots.filter(study_scope__in=StudyScope.covering(study))
+        lots = lots.annotate(scope_rank=_scope_rank())
+        order.insert(0, "scope_rank")
+    return lots.order_by(*order)
+
+
+def unlimited_credit_lots(lab, *, at=None, study=None) -> QuerySet:
+    """The lab's active unlimited credit lots at ``at`` (default now) (P26).
+
+    Active means granted_at <= at < expires_at and not yet stamped as expired; the
+    balance does not matter. With ``study``, only those whose scope covers it, the study's
+    own type first.
+    """
+    at = at or timezone.now()
+    return _credit_lots(lab, at=at, study=study, unlimited=True)
+
+
+def lab_credit_balance(lab, *, at=None, study=None) -> int:
+    """The lab's spendable finite study credits at ``at`` (default now).
+
+    With ``study``, only credits whose scope covers it (P21). Unlimited lots and the
+    credit deficit lot are not counted (P26, P2).
+    """
+    at = at or timezone.now()
+    lots = _credit_lots(lab, at=at, study=study, unlimited=False).annotate(
+        balance=Coalesce(
+            Sum("entries__amount", filter=Q(entries__effective_at__lte=at)), Value(0)
+        )
+    )
+    return sum(lot.balance for lot in lots if lot.balance > 0)
+
+
+def _study_type_name(study) -> str:
+    return "external" if study.study_type.is_external else "internal"
+
+
+def _insufficient_credits_message(study, *, at, unlimited_refused: bool) -> str:
+    """The researcher-facing refusal for a study the lab cannot admit (P13)."""
+    lab = study.lab
+    kind = _study_type_name(study)
+    usable = lab_credit_balance(lab, at=at, study=study)
+    sentences = [
+        f'Cannot submit the study "{study.name}" ({study.id}): your lab\'s study '
+        f"credit balance for {kind} studies is {usable}."
+    ]
+    if unlimited_refused:
+        sentences.append(
+            "This study was admitted with your lab's unlimited study credits, which "
+            "no longer cover it, so it cannot be submitted again until your lab has "
+            f"unlimited study credits for {kind} studies again. To submit it with a "
+            "single study credit instead, retract it first."
+        )
+    total = lab_credit_balance(lab, at=at)
+    if usable <= 0 < total:
+        sentences.append(
+            f"Your lab has {total} study credit{'s' if total != 1 else ''}, but none "
+            f"that can be used for {kind} studies."
+        )
+    other_unlimited = unlimited_credit_lots(lab, at=at).exclude(
+        study_scope__in=StudyScope.covering(study)
+    )
+    if other_unlimited.exists():
+        sentences.append(
+            f"Your lab's unlimited study credits do not cover {kind} studies."
+        )
+    ended = (
+        Lot.objects.filter(
+            lab=lab,
+            unit=Unit.STUDY_CREDIT,
+            is_unlimited=True,
+            study_scope__in=StudyScope.covering(study),
+        )
+        .filter(Q(expires_at__lte=at) | Q(expired_at__lte=at))
+        .order_by("-expires_at")
+        .first()
+    )
+    if (
+        ended is not None
+        and not unlimited_credit_lots(lab, at=at, study=study).exists()
+    ):
+        sentences.append(
+            "Your lab's unlimited study credits ran until "
+            f"{format_day(unlimited_last_day(ended))} and have ended."
+        )
+    sentences.append(f"Please contact {SUPPORT_CONTACT} for study credits.")
+    return " ".join(sentences)
+
+
+def _lock_study(study):
+    """Lock ``study``'s row, so two submissions of one study reserve one credit (P14)."""
+    # values_list, so no Study is built: Study.__init__ sets up its state machine.
+    list(
+        type(study)
+        .objects.select_for_update()
+        .filter(pk=study.pk)
+        .values_list("pk", flat=True)
+    )
+
+
+def _live_assignment(study, *, lock: bool = False) -> StudyCreditAssignment | None:
+    assignments = StudyCreditAssignment.objects.filter(study=study).exclude(
+        status=AssignmentStatus.RELEASED
+    )
+    if lock:
+        # Lock the assignment alone: the lot join is an outer join, which Postgres
+        # cannot lock.
+        assignments = assignments.select_for_update(of=("self",))
+    return assignments.select_related("lot").first()
+
+
+def credit_gate_is_on(at=None) -> bool:
+    """Whether the study-credit submission gate applies at ``at`` (default now) (P13).
+
+    The gate turns itself on at ACCOUNTING_CHARGING_STARTS_AT, the accounting cutover
+    (P10), when charging starts too. There is no separate switch.
+    """
+    return (at or timezone.now()) >= settings.ACCOUNTING_CHARGING_STARTS_AT
+
+
+def holds_study_credit(study) -> bool:
+    """Whether ``study`` holds a RESERVED or SPENT credit assignment."""
+    return (
+        StudyCreditAssignment.objects.filter(study=study)
+        .exclude(status=AssignmentStatus.RELEASED)
+        .exists()
+    )
+
+
+# The states a study is in when it gives back an unapproved credit (P14).
+RELEASING_STATES = ("retracted", "archived")
+
+
+def _reserve(study, *, actor=None) -> StudyCreditAssignment:
+    """The gate itself, whether or not it is on yet (P13, P14)."""
+    with transaction.atomic():
+        _lock_study(study)
+        now = timezone.now()
+        existing = _live_assignment(study, lock=True)
+        if existing is not None:
+            if not existing.lot.is_unlimited:
+                return existing
+            if unlimited_credit_lots(study.lab, at=now, study=study).exists():
+                return existing
+            raise InsufficientStudyCredits(
+                _insufficient_credits_message(study, at=now, unlimited_refused=True)
+            )
+
+        # Lock every candidate before choosing, so a concurrent reservation that empties
+        # one is seen. No LIMIT: Postgres re-checks a locked row's filter only without one.
+        finite = list(
+            _credit_lots(study.lab, at=now, study=study, unlimited=False)
+            .select_for_update(of=("self",))
+            .filter(amount_remaining__gt=0)
+        )
+        if finite:
+            lot = finite[0]
+        else:
+            lot = (
+                _credit_lots(study.lab, at=now, study=study, unlimited=True)
+                .select_for_update(of=("self",))
+                .first()
+            )
+        if lot is None:
+            raise InsufficientStudyCredits(
+                _insufficient_credits_message(study, at=now, unlimited_refused=False)
+            )
+
+        entry = _post(
+            lot,
+            -1,
+            EntryType.CONSUME,
+            group_id=uuid.uuid4(),
+            effective_at=now,
+            actor=actor,
+            study=study,
+            memo=f"Reserved for study {study.uuid}",
+        )
+        return StudyCreditAssignment.objects.create(
+            study=study,
+            lab_id=study.lab_id,
+            lot=lot,
+            status=AssignmentStatus.RESERVED,
+            points_per_credit=lot.points_per_credit,
+            reserve_entry=entry,
+            reserved_at=now,
+            reserved_by=actor,
+        )
+
+
+def check_and_reserve_study_credit(
+    study, *, actor=None
+) -> StudyCreditAssignment | None:
+    """Admit ``study`` for submission, reserving one study credit (P13, P14).
+
+    Idempotent: returns the study's existing RESERVED or SPENT assignment, reserving
+    nothing more. One admitted by an unlimited lot is returned only while the lab holds an
+    active unlimited lot covering the study; otherwise this raises and leaves it as it is.
+
+    With no live assignment, it reserves a finite credit of the study's own type, else a
+    finite ANY credit, else one unit of an unlimited lot (own type, then ANY), writing a
+    CONSUME of -1 and snapshotting the lot's points_per_credit. Raises
+    InsufficientStudyCredits if the lab has none of these.
+
+    Returns None, reserving and raising nothing, before the gate turns on at
+    ACCOUNTING_CHARGING_STARTS_AT (§10).
+    """
+    if not credit_gate_is_on():
+        return None
+    return _reserve(study, actor=actor)
+
+
+def _spend(study, *, actor=None) -> Lot | None:
+    with transaction.atomic():
+        _lock_study(study)
+        assignment = _live_assignment(study, lock=True)
+        if assignment is None:
+            return None
+        if assignment.status == AssignmentStatus.SPENT:
+            return assignment.allowance
+        now = timezone.now()
+        allowance = None
+        if assignment.points_per_credit:
+            credit_lot = assignment.lot
+            allowance = grant(
+                study.lab,
+                assignment.points_per_credit,
+                Unit.POINT,
+                GrantType.STUDY_ALLOWANCE,
+                study=study,
+                granted_at=now,
+                expires_at=credit_lot.expires_at,
+                study_scope=credit_lot.study_scope,
+                actor=actor,
+                notes=f"Allowance from study credit lot {credit_lot.uuid}",
+                memo=f"Minted by approving study {study.uuid}",
+            )
+        assignment.status = AssignmentStatus.SPENT
+        assignment.spent_at = now
+        assignment.allowance = allowance
+        assignment.save(update_fields=["status", "spent_at", "allowance"])
+        return allowance
+
+
+def spend_study_credit(study, *, actor=None) -> Lot | None:
+    """Spend the study's reserved credit on approval (P14, P15).
+
+    Moves the assignment to SPENT and mints the study's allowance: a POINT
+    STUDY_ALLOWANCE lot of the snapshotted points_per_credit, inheriting the credit lot's
+    expires_at and study_scope. Writes no row against the credit lot, whose balance moved at
+    reservation. Idempotent: returns the existing allowance if already spent.
+
+    Returns None, minting nothing, for a zero-point credit (every unlimited lot's included),
+    for a study with no live assignment, and before the gate is on.
+    """
+    if not credit_gate_is_on():
+        return None
+    return _spend(study, actor=actor)
+
+
+def _release(
+    study, *, actor=None, memo: str = "", only_in_states=None
+) -> LedgerEntry | None:
+    """Release ``study``'s RESERVED credit, whatever the gate setting (P14, P4)."""
+    with transaction.atomic():
+        _lock_study(study)
+        if (
+            only_in_states is not None
+            and not type(study)
+            .objects.filter(pk=study.pk, state__in=only_in_states)
+            .exists()
+        ):
+            return None
+        assignment = (
+            StudyCreditAssignment.objects.select_for_update()
+            .filter(study=study, status=AssignmentStatus.RESERVED)
+            .first()
+        )
+        if assignment is None:
+            return None
+        lot = Lot.objects.select_for_update().get(pk=assignment.lot_id)
+        now = timezone.now()
+        group_id = uuid.uuid4()
+        entry = _post(
+            lot,
+            1,
+            EntryType.RELEASE,
+            group_id=group_id,
+            effective_at=now,
+            actor=actor,
+            study=study,
+            memo=_join_memo(f"Released from study {study.uuid}", memo),
+        )
+        lapsed = lot.expired_at is not None or (
+            lot.expires_at is not None and lot.expires_at <= now
+        )
+        if lapsed and not lot.is_unlimited:
+            _post(
+                lot,
+                -1,
+                EntryType.EXPIRE,
+                group_id=group_id,
+                effective_at=now,
+                actor=actor,
+                study=study,
+                memo="Released to a lot that has expired",
+            )
+        assignment.status = AssignmentStatus.RELEASED
+        assignment.release_entry = entry
+        assignment.released_at = now
+        assignment.released_by = actor
+        assignment.save(
+            update_fields=["status", "release_entry", "released_at", "released_by"]
+        )
+        return entry
+
+
+def release_study_credit_if_unapproved(study, *, actor=None) -> LedgerEntry | None:
+    """Return the study's credit when it is retracted or archived before approval (P14).
+
+    Writes a RELEASE of +1 against the credit lot and moves the assignment to RELEASED.
+    If the lot has expired, an EXPIRE of -1 follows in the same group (P4), except on an
+    unlimited lot (P26). Does nothing for a SPENT or RELEASED assignment, for a study with
+    none, and before the gate is on.
+
+    It also does nothing unless the study, read under its row lock, is still retracted or
+    archived. The workflow calls this after the retraction commits, and a resubmission that
+    lands in between has reused the credit and must keep it.
+    """
+    if not credit_gate_is_on():
+        return None
+    return _release(study, actor=actor, only_in_states=RELEASING_STATES)
+
+
+def release_stuck_reservation(assignment, *, reason: str, actor) -> LedgerEntry | None:
+    """Staff release of a RESERVED credit, with the reason as the RELEASE row's memo.
+
+    Works whether or not the gate is on, so staff can unpick a reservation made while it
+    was on, if ACCOUNTING_CHARGING_STARTS_AT has since moved later. Never runs on a timer
+    (P14).
+    """
+    reason = (reason or "").strip()
+    if not reason:
+        raise ValueError("A reason is required to release a study credit.")
+    if actor is None:
+        raise ValueError("Releasing a study credit by hand needs the staff member.")
+    if assignment.status != AssignmentStatus.RESERVED:
+        raise ValueError(
+            f"Only a reserved study credit can be released; this one is "
+            f"{AssignmentStatus(assignment.status).label.lower()}."
+        )
+    return _release(assignment.study, actor=actor, memo=reason)
+
+
+def assign_points_to_study(
+    lot: Lot, study, amount: int, *, actor=None
+) -> list[LedgerEntry]:
+    """Move ``amount`` pool points from ``lot`` onto ``study`` (P15, D10).
+
+    Writes a TRANSFER pair in one group: -amount on the pool lot and +amount on a new
+    STUDY_ALLOWANCE lot for the study, which inherits the source lot's expiry and scope.
+    Refuses a lot that is not a spendable pool POINT lot of the study's lab, a scope that
+    does not cover the study (P21), and an amount that is not a positive integer no larger
+    than what the lot holds.
+    """
+    if not isinstance(amount, int) or isinstance(amount, bool) or amount <= 0:
+        raise ValueError("The amount to assign must be a positive integer.")
+    with transaction.atomic():
+        lot.refresh_from_db(from_queryset=Lot.objects.select_for_update())
+        now = timezone.now()
+        if lot.unit != Unit.POINT or lot.study_id is not None:
+            raise ValueError(
+                "Only unassigned points (a lab's pool lot) can be assigned."
+            )
+        if lot.grant_type == GrantType.DEFICIT:
+            raise ValueError("A deficit lot holds no points to assign.")
+        if lot.lab_id != study.lab_id:
+            raise ValueError("The study must belong to the lot's lab.")
+        if lot.study_scope not in StudyScope.covering(study):
+            raise ValueError(
+                f"These points are for {StudyScope(lot.study_scope).label.lower()}, "
+                f"so they cannot be assigned to an {_study_type_name(study)} study."
+            )
+        if not Lot.objects.filter(_active_at(now), pk=lot.pk).exists():
+            raise ValueError("Only points that are spendable now can be assigned.")
+        if amount > lot.amount_remaining:
+            raise ValueError(
+                f"This lot holds {lot.amount_remaining} points, so at most "
+                f"{lot.amount_remaining} can be assigned."
+            )
+        target = Lot(
+            lab_id=lot.lab_id,
+            unit=Unit.POINT,
+            study=study,
+            grant_type=GrantType.STUDY_ALLOWANCE,
+            amount_granted=amount,
+            amount_remaining=0,
+            granted_at=now,
+            expires_at=lot.expires_at,
+            study_scope=lot.study_scope,
+            created_by=actor,
+            notes=f"Assigned from lot {lot.uuid}",
+        )
+        target.clean()
+        target.save()
+        group_id = uuid.uuid4()
+        memo = f"Assigned {amount} points from lot {lot.uuid} to study {study.uuid}"
+        return [
+            _post(
+                lot,
+                -amount,
+                EntryType.TRANSFER,
+                group_id=group_id,
+                effective_at=now,
+                actor=actor,
+                study=study,
+                memo=memo,
+            ),
+            _post(
+                target,
+                amount,
+                EntryType.TRANSFER,
+                group_id=group_id,
+                effective_at=now,
+                actor=actor,
+                study=study,
+                memo=memo,
+            ),
+        ]
 
 
 # The grant types an unlimited lot can be given (P26): what grant() allows, less the
