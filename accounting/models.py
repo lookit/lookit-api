@@ -47,6 +47,12 @@ PAID_GRANT_TYPES = frozenset(
     {GrantType.MEMBERSHIP, GrantType.STUDY_LICENSE, GrantType.TOP_UP}
 )
 
+# The grant types an unlimited credit lot can never have (P26, invariant 19): a deficit is
+# never granted, a single-study license is for one study, and a top-up is always points.
+UNLIMITED_REFUSED_GRANT_TYPES = frozenset(
+    {GrantType.DEFICIT, GrantType.STUDY_LICENSE, GrantType.TOP_UP}
+)
+
 
 class StudyScope(models.TextChoices):
     """Which types of study a lot may be spent on.
@@ -113,6 +119,7 @@ class Lot(models.Model):
         "granted_at",
         "study_scope",
         "points_per_credit",
+        "is_unlimited",
     )
 
     uuid = models.UUIDField(default=uuid.uuid4, unique=True)
@@ -167,6 +174,12 @@ class Lot(models.Model):
         "license, 100 for a single external study license). Cannot be changed after "
         "creation.",
     )
+    is_unlimited = models.BooleanField(
+        default=False,
+        help_text="Study credits only: an unlimited credit lot, which admits any number of "
+        "studies its scope covers until it expires. It holds no amount and mints no "
+        "points. Cannot be changed after creation.",
+    )
     created_by = models.ForeignKey(
         "accounts.User", null=True, blank=True, on_delete=models.SET_NULL
     )
@@ -194,9 +207,28 @@ class Lot(models.Model):
                 | Q(expires_at__gt=models.F("granted_at")),
                 name="accounting_lot_expires_after_granted",
             ),
+            # An unlimited credit lot's balance is minus the studies it holds (P26), so it
+            # is the only lot other than a deficit allowed below zero (invariant 3).
             models.CheckConstraint(
-                condition=Q(grant_type=GrantType.DEFICIT) | Q(amount_remaining__gte=0),
+                condition=Q(grant_type=GrantType.DEFICIT)
+                | Q(is_unlimited=True)
+                | Q(amount_remaining__gte=0),
                 name="accounting_lot_non_deficit_not_negative",
+            ),
+            # Invariant 19: an unlimited lot is study credits, holds no amount, mints no
+            # points, always expires, and is never a deficit, a license or a top-up.
+            models.CheckConstraint(
+                condition=Q(is_unlimited=False)
+                | (
+                    Q(
+                        unit=Unit.STUDY_CREDIT,
+                        amount_granted=0,
+                        points_per_credit=0,
+                        expires_at__isnull=False,
+                    )
+                    & ~Q(grant_type__in=sorted(UNLIMITED_REFUSED_GRANT_TYPES))
+                ),
+                name="accounting_lot_unlimited_shape",
             ),
             models.CheckConstraint(
                 condition=~Q(unit=Unit.STUDY_CREDIT) | Q(study__isnull=True),
@@ -243,8 +275,9 @@ class Lot(models.Model):
 
     def __str__(self):
         scope = f" for study {self.study_id}" if self.study_id else ""
+        amount = "unlimited" if self.is_unlimited else self.amount_granted
         return (
-            f"{self.get_grant_type_display()} {self.amount_granted} "
+            f"{self.get_grant_type_display()} {amount} "
             f"{self.get_unit_display().lower()}(s){scope} ({self.uuid})"
         )
 
@@ -255,6 +288,7 @@ class Lot(models.Model):
             **self._study_errors(),
             **self._points_per_credit_errors(),
             **self._date_errors(),
+            **self._unlimited_errors(),
         }
         if errors:
             raise ValidationError(errors)
@@ -262,11 +296,36 @@ class Lot(models.Model):
     def _amount_errors(self):
         if (
             self.grant_type != GrantType.DEFICIT
+            and not self.is_unlimited
             and self.amount_granted is not None
             and self.amount_granted <= 0
         ):
             return {"amount_granted": "A grant must be for at least one unit."}
         return {}
+
+    def _unlimited_errors(self):
+        # Invariant 19, which the accounting_lot_unlimited_shape constraint also enforces.
+        if not self.is_unlimited:
+            return {}
+        errors = {}
+        if self.unit != Unit.STUDY_CREDIT:
+            errors["unit"] = "An unlimited lot must be study credits."
+        if self.amount_granted:
+            errors["amount_granted"] = (
+                "An unlimited lot holds no amount: it admits any number of studies until "
+                "it expires."
+            )
+        if self.points_per_credit:
+            errors["points_per_credit"] = (
+                "An unlimited lot mints no points, so its points per credit must be 0."
+            )
+        if self.expires_at is None:
+            errors["expires_at"] = "An unlimited lot must have an expiry date."
+        if self.grant_type in UNLIMITED_REFUSED_GRANT_TYPES:
+            errors["grant_type"] = (
+                "An unlimited lot cannot be a deficit, a single-study license or a top-up."
+            )
+        return errors
 
     def _grant_type_errors(self):
         # A license is credits and a top-up is points (P9). Checked for new lots only, so
