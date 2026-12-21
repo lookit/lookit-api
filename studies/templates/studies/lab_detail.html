@@ -141,6 +141,12 @@
                             <table class="table border-top mb-4" style="--bs-table-bg: var(--bs-card-cap-bg);">
                                 <caption class="visually-hidden">The lab's study credit balance, broken down by the points each credit gives a study when it is approved.</caption>
                                 <tbody>
+                                    {% for unlimited in ledger_balances.study_credits_unlimited %}
+                                        <tr>
+                                            <th scope="row" class="fw-normal ps-4">{{ unlimited }}</th>
+                                            <td class="text-end">Unlimited</td>
+                                        </tr>
+                                    {% endfor %}
                                     {% for points_per_credit, count in ledger_balances.study_credits_by_points %}
                                         <tr>
                                             <th scope="row" class="fw-normal ps-4">{{ points_per_credit }} points per credit</th>
@@ -148,7 +154,10 @@
                                         </tr>
                                     {% endfor %}
                                     <tr>
-                                        <th scope="row" class="fw-normal">Total</th>
+                                        <th scope="row" class="fw-normal">
+                                            Total
+                                            {% if ledger_balances.study_credits_unlimited %}<span class="text-muted">(not counting unlimited)</span>{% endif %}
+                                        </th>
                                         <td class="text-end fw-bold">{{ ledger_balances.study_credits }}</td>
                                     </tr>
                                 </tbody>
@@ -196,7 +205,8 @@
                                         </tr>
                                     </thead>
                                     <tbody>
-                                        {% for lot in ledger_balances.scheduled %}
+                                        {% for scheduled in ledger_balances.scheduled %}
+                                            {% with lot=scheduled.lot %}
                                             <tr>
                                                 <td>{{ lot.granted_at|date:"N j, Y" }}</td>
                                                 <td>
@@ -210,13 +220,16 @@
                                                     {% endif %}
                                                 </td>
                                                 <td class="text-end">
-                                                    {% if lot.unit == "POINT" %}
+                                                    {% if scheduled.unlimited %}
+                                                        {{ scheduled.unlimited }}
+                                                    {% elif lot.unit == "POINT" %}
                                                         {{ lot.amount_remaining }} point{{ lot.amount_remaining|pluralize }}
                                                     {% else %}
                                                         {{ lot.amount_remaining }} study credit{{ lot.amount_remaining|pluralize }} ({{ lot.points_per_credit }} points per credit)
                                                     {% endif %}
                                                 </td>
                                             </tr>
+                                            {% endwith %}
                                         {% endfor %}
                                     </tbody>
                                 </table>
