@@ -14,7 +14,7 @@ from django.contrib.auth.models import Group, Permission
 from django.contrib.postgres.fields import ArrayField
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
-from django.db import models
+from django.db import models, transaction
 from django.db.models.signals import post_save, pre_delete, pre_save
 from django.dispatch import receiver
 from django.shortcuts import reverse
@@ -25,7 +25,7 @@ from guardian.models import GroupObjectPermissionBase, UserObjectPermissionBase
 from guardian.shortcuts import get_users_with_perms
 from kombu.utils import cached_property
 from model_utils import Choices
-from transitions import Machine
+from transitions import Event, Machine
 
 from accounts.models import Child, DemographicData, User
 from attachment_helpers import get_url
@@ -423,6 +423,39 @@ def default_exit_url():
     return get_absolute_url(reverse("web:studies-history"))
 
 
+class AtomicEvent(Event):
+    """A study transition that is written whole or not at all.
+
+    transitions runs an event's ``before`` hooks, the state change, the ``after`` hooks and
+    Study._finalize_state_change one after another, with nothing to undo the earlier ones
+    when a later one raises. Running them all in one savepoint means a failure anywhere
+    rolls back everything the transition wrote, including the study credit that the
+    submission gate reserved in its ``before`` hook. That holds even though
+    ChangeStudyStatusView catches the error and the request still commits
+    (ATOMIC_REQUESTS). Callbacks registered with transaction.on_commit inside the savepoint
+    are discarded with it, so a failed approval spends no credit and a failed retraction
+    releases none.
+
+    Every event the machine creates uses this class, the automatic ``to_<state>`` ones
+    included.
+    """
+
+    def trigger(self, model, *args, **kwargs):
+        state_before = getattr(model, self.machine.model_attribute)
+        try:
+            with transaction.atomic():
+                return super().trigger(model, *args, **kwargs)
+        except BaseException:
+            # Put the in-memory state back too, so a caller that catches the error and then
+            # saves the study does not write a state the transition never reached.
+            setattr(model, self.machine.model_attribute, state_before)
+            raise
+
+
+class StudyMachine(Machine):
+    event_cls = AtomicEvent
+
+
 class Study(models.Model):
     MONITORING_FIELDS = [
         "structure",
@@ -582,7 +615,7 @@ class Study(models.Model):
 
     def __init__(self, *args, **kwargs):
         super(Study, self).__init__(*args, **kwargs)
-        self.machine = Machine(
+        self.machine = StudyMachine(
             self,
             states=workflow.states,
             transitions=workflow.transitions,
@@ -1032,6 +1065,63 @@ class Study(models.Model):
             player_repo_url, metadata.get("last_known_player_sha")
         )
 
+    def check_and_reserve_study_credit(self, ev):
+        """Reserve the study credit that admits this study for review (P13, P14).
+
+        Runs inline in the ``before`` phase of submit and resubmit, so a lab without a
+        usable credit gets InsufficientStudyCredits, a RuntimeError like the other check_*
+        hooks raise: the transition stops and the researcher sees the message. Reserving is
+        idempotent, so a resubmission reuses the study's credit. Does nothing before the
+        gate turns on at ACCOUNTING_CHARGING_STARTS_AT.
+        """
+        from accounting import services
+
+        services.check_and_reserve_study_credit(self, actor=ev.kwargs.get("user"))
+
+    def spend_study_credit(self, ev):
+        """Spend the study's reserved credit once its approval commits (P14, P15).
+
+        The approval is already decided, so only bookkeeping remains: it runs after commit,
+        and a failure is logged rather than undoing the approval. The study then still holds
+        a reserved credit, which audit_study_credits reports.
+        """
+        from accounting import services
+
+        actor = ev.kwargs.get("user")
+        transaction.on_commit(
+            lambda: services.spend_study_credit(self, actor=actor), robust=True
+        )
+
+    def release_study_credit_if_unapproved(self, ev):
+        """Give back the study's credit once its retraction or deletion commits (P14).
+
+        Releases only a credit that is still reserved: one spent by an approval stays
+        spent, which is why deleting an approved study gives nothing back.
+        """
+        from accounting import services
+
+        actor = ev.kwargs.get("user")
+        transaction.on_commit(
+            lambda: services.release_study_credit_if_unapproved(self, actor=actor),
+            robust=True,
+        )
+
+    def require_study_credit(self, ev):
+        """Refuse to save a study as submitted without a study credit (P13).
+
+        The submit and resubmit hooks reserve the credit; this catches any other way into
+        "submitted", such as the machine's automatic to_submitted(), or a transition added
+        later without the hook. It runs inside the transition's savepoint, so raising
+        undoes the transition.
+        """
+        from accounting import services
+
+        if services.credit_gate_is_on() and not services.holds_study_credit(self):
+            raise RuntimeError(
+                f'Cannot {ev.event.name} the study "{self.name}" ({self.id}): it holds no '
+                f"study credit. Please contact {services.SUPPORT_CONTACT}."
+            )
+
     def check_efp_runner_version(self, ev):
         """Refuse to change state if the experiment runner version is deprecated.
 
@@ -1073,9 +1163,8 @@ class Study(models.Model):
 
     def notify_administrators_of_pause(self, ev):
         user = ev.kwargs.get("user")
-        caller_name = (
-            user.get_short_name() if user else "System (max responses reached)"
-        )
+        system_reason = ev.kwargs.get("system_reason", "max responses reached")
+        caller_name = user.get_short_name() if user else f"System ({system_reason})"
         context = {
             "lab_name": self.lab.name,
             "study_name": self.name,
@@ -1153,6 +1242,8 @@ class Study(models.Model):
 
     # Runs for every transition to save state and log action
     def _finalize_state_change(self, ev):
+        if ev.transition.dest == "submitted":
+            ev.model.require_study_credit(ev)
         ev.model.status_change_date = dutimezone.now()
         ev.model.save()
         self._log_action(ev)
