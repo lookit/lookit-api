@@ -93,6 +93,7 @@ class LabViewsTestCase(TestCase):
             {
                 "study_credits": 2,
                 "study_credits_by_points": [(200, 2)],
+                "study_credits_unlimited": [],
                 "points_total": 1200,
                 "points_unassigned": 1000,
                 "points_by_study": [(self.study, 200)],
@@ -198,7 +199,14 @@ class LabViewsTestCase(TestCase):
         self.assertEqual(balances["points_by_study"], [])
         self.assertEqual(balances["study_credits"], 0)
         self.assertEqual(balances["study_credits_by_points"], [])
-        self.assertEqual(balances["scheduled"], [study_lot, next_month, credit_lot])
+        self.assertEqual(balances["study_credits_unlimited"], [])
+        self.assertEqual(
+            balances["scheduled"],
+            [
+                {"lot": lot, "unlimited": None}
+                for lot in (study_lot, next_month, credit_lot)
+            ],
+        )
         content = page.content.decode()
         self.assertIn("Scheduled</h3>", content)
         self.assertRegex(
@@ -227,7 +235,9 @@ class LabViewsTestCase(TestCase):
         self.assertEqual(balances["points_unassigned"], 1300)
         self.assertEqual(balances["points_by_study"], [(self.study, 50)])
         self.assertEqual(balances["study_credits"], 0)
-        self.assertEqual(balances["scheduled"], [credit_lot])
+        self.assertEqual(
+            balances["scheduled"], [{"lot": credit_lot, "unlimited": None}]
+        )
 
     # Create lab view: can get as researcher
     def testCanGetCreateLabViewAsResearcher(self):
