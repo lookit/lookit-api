@@ -507,3 +507,168 @@ class LedgerEntry(models.Model):
         raise LedgerImmutableError(
             "Ledger rows cannot be deleted. Write a correcting entry instead."
         )
+
+
+class AssignmentStatus(models.TextChoices):
+    """Where a study's credit is in its lifecycle (P14): reserved, then spent or released."""
+
+    RESERVED = "RESERVED", "Reserved"
+    SPENT = "SPENT", "Spent"
+    RELEASED = "RELEASED", "Released"
+
+
+class StudyCreditAssignment(models.Model):
+    """One study's study credit, and where that study is in its lifecycle (P14).
+
+    Submitting a study reserves a credit for it, approving it spends that credit and
+    retracting it (or archiving it before approval) releases it. The ledger records that
+    the credit moved; this record says which study it moved for. It is the only mutable
+    record in the app, but its money-shaped fields are snapshots, written once.
+
+    Until memberships exist (Stage 3), every assignment is paid by a credit, so ``lot`` is
+    always set.
+    """
+
+    Status = AssignmentStatus
+
+    uuid = models.UUIDField(default=uuid.uuid4, unique=True)
+    study = models.ForeignKey(
+        "studies.Study", on_delete=models.PROTECT, related_name="credit_assignments"
+    )
+    lab = models.ForeignKey(
+        "studies.Lab",
+        on_delete=models.PROTECT,
+        related_name="credit_assignments",
+        help_text="The study's lab when the credit was reserved.",
+    )
+    lot = models.ForeignKey(
+        Lot,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="credit_assignments",
+        help_text="The study credit lot the credit came from, finite or unlimited.",
+    )
+    status = models.CharField(max_length=16, choices=Status.choices)
+    points_per_credit = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text="The credit lot's points per credit when the credit was reserved: what "
+        "the study's allowance will be when it is approved.",
+    )
+    reserve_entry = models.ForeignKey(
+        LedgerEntry,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="+",
+        help_text="The CONSUME row that reserved the credit.",
+    )
+    release_entry = models.ForeignKey(
+        LedgerEntry,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="+",
+        help_text="The RELEASE row that returned the credit, once released.",
+    )
+    allowance = models.ForeignKey(
+        Lot,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="+",
+        help_text="The study allowance minted when the study was approved. A zero-point "
+        "credit mints none.",
+    )
+    reserved_at = models.DateTimeField(null=True, blank=True)
+    spent_at = models.DateTimeField(null=True, blank=True)
+    released_at = models.DateTimeField(null=True, blank=True)
+    reserved_by = models.ForeignKey(
+        "accounts.User",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+    )
+    released_by = models.ForeignKey(
+        "accounts.User",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+    )
+
+    class Meta:
+        indexes = [
+            models.Index(fields=("lot", "status")),
+            models.Index(fields=("status", "reserved_at")),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(status__in=AssignmentStatus.values),
+                name="accounting_assignment_status_valid",
+            ),
+            # Invariant 10: at most one live assignment per study.
+            models.UniqueConstraint(
+                fields=("study",),
+                condition=~Q(status=AssignmentStatus.RELEASED),
+                name="accounting_assignment_one_live_per_study",
+            ),
+            # Temporary, until Stage 3 adds the membership FK and replaces this with
+            # invariant 18's "exactly one of lot and membership".
+            models.CheckConstraint(
+                condition=Q(lot__isnull=False),
+                name="accounting_assignment_lot_set",
+            ),
+            # A credit assignment snapshots points_per_credit and links its CONSUME row.
+            models.CheckConstraint(
+                condition=Q(
+                    lot__isnull=False,
+                    points_per_credit__isnull=False,
+                    reserve_entry__isnull=False,
+                )
+                | Q(
+                    lot__isnull=True,
+                    points_per_credit__isnull=True,
+                    reserve_entry__isnull=True,
+                ),
+                name="accounting_assignment_credit_fields",
+            ),
+            # SPENT has spent_at and, for a credit with points to mint, its allowance (P15).
+            models.CheckConstraint(
+                condition=~Q(status=AssignmentStatus.SPENT)
+                | (
+                    Q(spent_at__isnull=False)
+                    & (
+                        Q(lot__isnull=True)
+                        | Q(points_per_credit=0)
+                        | Q(allowance__isnull=False)
+                    )
+                ),
+                name="accounting_assignment_spent_fields",
+            ),
+            # Only a spent assignment has an allowance, and a zero-point credit never has one.
+            models.CheckConstraint(
+                condition=Q(allowance__isnull=True)
+                | (Q(status=AssignmentStatus.SPENT) & ~Q(points_per_credit=0)),
+                name="accounting_assignment_allowance_when_spent",
+            ),
+            # RELEASED has released_at and, for a credit, its RELEASE row.
+            models.CheckConstraint(
+                condition=~Q(status=AssignmentStatus.RELEASED)
+                | (
+                    Q(released_at__isnull=False)
+                    & (Q(lot__isnull=True) | Q(release_entry__isnull=False))
+                ),
+                name="accounting_assignment_released_fields",
+            ),
+            models.CheckConstraint(
+                condition=Q(release_entry__isnull=True)
+                | Q(status=AssignmentStatus.RELEASED),
+                name="accounting_assignment_release_entry_when_released",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.get_status_display()} credit for study {self.study_id} ({self.uuid})"
