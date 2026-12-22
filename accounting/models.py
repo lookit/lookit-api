@@ -6,9 +6,14 @@ these models must filter on ``unit``.
 
 import uuid
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import Q
+
+# Foreign key targets, named as strings so that this module doesn't import studies.models.
+LAB_MODEL = "studies.Lab"
+STUDY_MODEL = "studies.Study"
 
 
 class Unit(models.TextChoices):
@@ -123,12 +128,10 @@ class Lot(models.Model):
     )
 
     uuid = models.UUIDField(default=uuid.uuid4, unique=True)
-    lab = models.ForeignKey(
-        "studies.Lab", on_delete=models.PROTECT, related_name="lots"
-    )
+    lab = models.ForeignKey(LAB_MODEL, on_delete=models.PROTECT, related_name="lots")
     unit = models.CharField(max_length=16, choices=Unit.choices)
     study = models.ForeignKey(
-        "studies.Study",
+        STUDY_MODEL,
         null=True,
         blank=True,
         on_delete=models.PROTECT,
@@ -181,7 +184,7 @@ class Lot(models.Model):
         "points. Cannot be changed after creation.",
     )
     created_by = models.ForeignKey(
-        "accounts.User", null=True, blank=True, on_delete=models.SET_NULL
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL
     )
     notes = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -427,7 +430,7 @@ class LedgerEntry(models.Model):
 
     uuid = models.UUIDField(default=uuid.uuid4, unique=True)
     lab = models.ForeignKey(
-        "studies.Lab", on_delete=models.PROTECT, related_name="ledger_entries"
+        LAB_MODEL, on_delete=models.PROTECT, related_name="ledger_entries"
     )
     lot = models.ForeignKey(Lot, on_delete=models.PROTECT, related_name="entries")
     unit = models.CharField(max_length=16, choices=Unit.choices)
@@ -442,7 +445,7 @@ class LedgerEntry(models.Model):
         related_name="ledger_entries",
     )
     study = models.ForeignKey(
-        "studies.Study",
+        STUDY_MODEL,
         null=True,
         blank=True,
         on_delete=models.PROTECT,
@@ -459,7 +462,7 @@ class LedgerEntry(models.Model):
     effective_at = models.DateTimeField(db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
     created_by = models.ForeignKey(
-        "accounts.User", null=True, blank=True, on_delete=models.SET_NULL
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL
     )
     memo = models.TextField(blank=True)
 
@@ -533,10 +536,10 @@ class StudyCreditAssignment(models.Model):
 
     uuid = models.UUIDField(default=uuid.uuid4, unique=True)
     study = models.ForeignKey(
-        "studies.Study", on_delete=models.PROTECT, related_name="credit_assignments"
+        STUDY_MODEL, on_delete=models.PROTECT, related_name="credit_assignments"
     )
     lab = models.ForeignKey(
-        "studies.Lab",
+        LAB_MODEL,
         on_delete=models.PROTECT,
         related_name="credit_assignments",
         help_text="The study's lab when the credit was reserved.",
@@ -585,14 +588,14 @@ class StudyCreditAssignment(models.Model):
     spent_at = models.DateTimeField(null=True, blank=True)
     released_at = models.DateTimeField(null=True, blank=True)
     reserved_by = models.ForeignKey(
-        "accounts.User",
+        settings.AUTH_USER_MODEL,
         null=True,
         blank=True,
         on_delete=models.SET_NULL,
         related_name="+",
     )
     released_by = models.ForeignKey(
-        "accounts.User",
+        settings.AUTH_USER_MODEL,
         null=True,
         blank=True,
         on_delete=models.SET_NULL,
