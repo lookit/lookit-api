@@ -1542,6 +1542,33 @@ class StudyResponsesConsentManager(
 
         return context
 
+    def _add_study_change_messages(self, study, was_at_max, was_active):
+        """Tell the user if saving consent rulings moved the study past its response limit,
+        in either direction, or paused it because its lab has no points.
+
+        ``was_at_max`` and ``was_active`` describe the study before the rulings were saved.
+        """
+        study.refresh_from_db()
+        is_now_at_max = (
+            study.max_responses is not None and study.has_reached_max_responses
+        )
+        if study.max_responses is not None:
+            if was_at_max and not is_now_at_max:
+                messages.info(
+                    self.request,
+                    f"Your study has dropped back below the response limit: "
+                    f"{study.tallied_response_count}/{study.max_responses}",
+                )
+            elif not was_at_max and is_now_at_max:
+                messages.warning(
+                    self.request,
+                    f"Your study has reached the response limit and has been automatically paused: "
+                    f"{study.tallied_response_count}/{study.max_responses}",
+                )
+        if was_active and study.state == "paused" and not is_now_at_max:
+            # Accepting consent tallied a response, and the lab had run out of points.
+            messages.warning(self.request, points_gate.PAUSED_FOR_POINTS_MESSAGE)
+
     def post(self, request, *args, **kwargs):
         """This is where consent rulings are submitted."""
         form_data = self.request.POST
@@ -1578,26 +1605,7 @@ class StudyResponsesConsentManager(
                     action=response.most_recent_ruling, arbiter=user, comments=comment
                 )
 
-        study.refresh_from_db()
-        is_now_at_max = (
-            study.max_responses is not None and study.has_reached_max_responses
-        )
-        if study.max_responses is not None:
-            if was_at_max and not is_now_at_max:
-                messages.info(
-                    request,
-                    f"Your study has dropped back below the response limit: "
-                    f"{study.tallied_response_count}/{study.max_responses}",
-                )
-            elif not was_at_max and is_now_at_max:
-                messages.warning(
-                    request,
-                    f"Your study has reached the response limit and has been automatically paused: "
-                    f"{study.tallied_response_count}/{study.max_responses}",
-                )
-        if was_active and study.state == "paused" and not is_now_at_max:
-            # Accepting consent tallied a response, and the lab had run out of points.
-            messages.warning(request, points_gate.PAUSED_FOR_POINTS_MESSAGE)
+        self._add_study_change_messages(study, was_at_max, was_active)
 
         return HttpResponseRedirect(
             reverse(
