@@ -68,8 +68,22 @@ class StudyCreditAuditTestCase(TestCase):
 
     def approved_study(self):
         study = self.submitted_study()
-        with self.captureOnCommitCallbacks(execute=True):
+        study.approve(user=self.staff)
+        return study
+
+    def study_approved_without_spending(self):
+        """An approved study whose credit is only reserved, which approval refuses."""
+        study = self.submitted_study()
+        with (
+            mock.patch.object(Study, "spend_study_credit"),
+            mock.patch.object(Study, "require_study_credit"),
+        ):
             study.approve(user=self.staff)
+        self.assertEqual(Study.objects.get(pk=study.pk).state, "approved")
+        self.assertEqual(
+            StudyCreditAssignment.objects.get(study=study).status,
+            AssignmentStatus.RESERVED,
+        )
         return study
 
     def violations(self):
@@ -114,8 +128,7 @@ class StudyCreditInvariantTestCase(StudyCreditAuditTestCase):
         )
         unlimited_study = make_study(unlimited.lab, comments_extra={})
         unlimited_study.submit(user=unlimited_study.creator)
-        with self.captureOnCommitCallbacks(execute=True):
-            unlimited_study.approve(user=self.staff)
+        unlimited_study.approve(user=self.staff)
         self.assertEqual(self.violations(), {})
         self.assertEqual(
             StudyCreditAssignment.objects.get(study=approved).status,
@@ -179,8 +192,8 @@ class StudyCreditInvariantTestCase(StudyCreditAuditTestCase):
     def test_invariant_10_a_resubmitted_pre_cutover_study_needs_a_credit(self):
         with override_settings(ACCOUNTING_CHARGING_STARTS_AT=CUTOVER_TO_COME):
             study = self.approved_study()
-        submitted_at = StudyLog.objects.get(study=study, action="submitted").created_at
-        cutover = submitted_at + timedelta(microseconds=1)
+        approved_at = StudyLog.objects.get(study=study, action="approved").created_at
+        cutover = approved_at + timedelta(microseconds=1)
         with override_settings(ACCOUNTING_CHARGING_STARTS_AT=cutover):
             self.assertEqual(self.violations(), {})
             # Rejected after the cutover (an edit does this), it goes back through the gate.
@@ -197,6 +210,40 @@ class StudyCreditInvariantTestCase(StudyCreditAuditTestCase):
                 AssignmentStatus.RESERVED,
             )
             self.assertEqual(self.violations(), {})
+
+    def test_invariant_10_an_approval_that_spent_no_credit(self):
+        study = self.study_approved_without_spending()
+        self.assertEqual(self.violations(), {10: [study.pk]})
+        approved_at = StudyLog.objects.get(study=study, action="approved").created_at
+        with override_settings(ACCOUNTING_CHARGING_STARTS_AT=approved_at):
+            self.assertEqual(self.violations(), {10: [study.pk]})
+        # A study approved before the cutover is exempt.
+        with override_settings(
+            ACCOUNTING_CHARGING_STARTS_AT=approved_at + timedelta(microseconds=1)
+        ):
+            self.assertEqual(self.violations(), {})
+
+        # Archiving it releases the credit, which its approval should have spent.
+        with self.captureOnCommitCallbacks(execute=True):
+            study.archive(user=study.creator)
+        self.assertEqual(
+            StudyCreditAssignment.objects.get(study=study).status,
+            AssignmentStatus.RELEASED,
+        )
+        self.assertEqual(self.violations(), {10: [study.pk]})
+
+    def test_invariant_10_a_pre_cutover_submission_approved_after_it(self):
+        with override_settings(ACCOUNTING_CHARGING_STARTS_AT=CUTOVER_TO_COME):
+            study = self.submitted_study()
+        submitted_at = StudyLog.objects.get(study=study, action="submitted").created_at
+        with override_settings(
+            ACCOUNTING_CHARGING_STARTS_AT=submitted_at + timedelta(microseconds=1)
+        ):
+            study.approve(user=self.staff)
+            self.assertEqual(self.violations(), {})
+            # Had it been approved with no credit at all, that would show.
+            StudyCreditAssignment.objects.filter(study=study).delete()
+            self.assertEqual(self.violations(), {10: [study.pk]})
 
     def test_invariant_11_a_spent_credit_with_no_allowance(self):
         study = self.approved_study()
@@ -241,8 +288,7 @@ class StudyCreditInvariantTestCase(StudyCreditAuditTestCase):
         )
         study = make_study(zero_lab, comments_extra={})
         study.submit(user=study.creator)
-        with self.captureOnCommitCallbacks(execute=True):
-            study.approve(user=self.staff)
+        study.approve(user=self.staff)
         assignment = StudyCreditAssignment.objects.get(study=study)
         self.assertIsNone(assignment.allowance)
         self.assertEqual(self.violations(), {})
@@ -343,19 +389,12 @@ class AuditStudyCreditsCommandTestCase(StudyCreditAuditTestCase):
         self.assertEqual(out.strip(), "Study credits OK: no invariant violations.")
         self.assertEqual(err, "")
 
-    def test_reports_a_spend_that_did_not_happen(self):
-        study = self.submitted_study()
-        # The approval commits, but its spend never runs.
-        with self.captureOnCommitCallbacks(execute=False):
-            study.approve(user=self.staff)
-        study.refresh_from_db()
-        self.assertEqual(study.state, "approved")
-        assignment = StudyCreditAssignment.objects.get(study=study)
-        self.assertEqual(assignment.status, AssignmentStatus.RESERVED)
+    def test_reports_an_approval_that_spent_no_credit(self):
+        study = self.study_approved_without_spending()
         err = self.assertAuditFails(1)
         self.assertIn(
-            f"Spend check: 1 reserved credit(s) on an approved study (the spend after "
-            f"approval did not happen) (first 1: {assignment.pk})",
+            "Invariant 10: 1 study(ies) approved since the cutover with no spent credit "
+            f"assignment (first 1: {study.pk})",
             err,
         )
 

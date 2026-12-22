@@ -1,8 +1,8 @@
 """Study credits and the submission gate, credits only (Stage 3b: P13 to P16, P21, P26).
 
 Studies move through their real workflow (``study.submit(user=...)`` and so on), so these
-tests cover the hooks in studies/workflow.py as well as the services behind them. Approve,
-retract and archive spend or release once the transition commits, so those run inside
+tests cover the hooks in studies/workflow.py as well as the services behind them. Retract
+and archive release a credit once the transition commits, so those run inside
 captureOnCommitCallbacks(execute=True), which runs the callbacks as a commit would.
 """
 
@@ -102,13 +102,13 @@ class StudyCreditTestCase(TestCase):
     def reject(self, study):
         study.reject(user=self.staff)
 
-    def committed(self, study, trigger, user=None):
-        """Run a transition whose credit bookkeeping happens after commit."""
+    def committed(self, study, trigger, user):
+        """Run a transition that releases the study's credit after commit."""
         with self.captureOnCommitCallbacks(execute=True):
-            getattr(study, trigger)(user=user or self.staff)
+            getattr(study, trigger)(user=user)
 
     def approve(self, study):
-        self.committed(study, "approve")
+        study.approve(user=self.staff)
 
     def retract(self, study):
         self.committed(study, "retract", self.researcher)
@@ -377,13 +377,45 @@ class SubmissionAtomicityTestCase(StudyCreditTestCase):
             "notify_submitter_of_approval",
             side_effect=RuntimeError("Mail server down"),
         ):
-            with self.captureOnCommitCallbacks(execute=True) as callbacks:
-                with self.assertRaises(RuntimeError):
-                    self.study.approve(user=self.staff)
-        self.assertEqual(callbacks, [])
+            with self.assertRaisesMessage(RuntimeError, "Mail server down"):
+                self.approve(self.study)
         self.assertStateIs(self.study, "submitted")
         self.assertEqual(self.assignment(self.study).status, AssignmentStatus.RESERVED)
         self.assertFalse(self.allowances(self.study).exists())
+
+    def test_a_failed_spend_stops_the_approval(self):
+        self.submit(self.study)
+        with (
+            patch(
+                "accounting.services.grant", side_effect=RuntimeError("Grant failed")
+            ),
+            patch.object(Study, "notify_submitter_of_approval") as notify,
+        ):
+            with self.assertRaisesMessage(RuntimeError, "Grant failed"):
+                self.approve(self.study)
+        notify.assert_not_called()
+        self.assertStateIs(self.study, "submitted")
+        self.assertEqual(self.assignment(self.study).status, AssignmentStatus.RESERVED)
+        # The credit is still reserved, so approving again spends it.
+        self.approve(self.study)
+        self.assertEqual(self.assignment(self.study).status, AssignmentStatus.SPENT)
+        self.assertNoViolations()
+
+    def test_an_approval_cannot_succeed_without_spending(self):
+        # As if a transition into "approved" had been added without the spend hook: a
+        # credit that is only reserved is not enough.
+        self.submit(self.study)
+        message = (
+            f'the study "{self.study.name}" ({self.study.id}): it holds no spent study '
+            "credit."
+        )
+        with patch.object(Study, "spend_study_credit"):
+            with self.assertRaisesMessage(RuntimeError, f"Cannot approve {message}"):
+                self.approve(self.study)
+        with self.assertRaisesMessage(RuntimeError, f"Cannot to_approved {message}"):
+            self.study.to_approved(user=self.staff)
+        self.assertStateIs(self.study, "submitted")
+        self.assertEqual(self.assignment(self.study).status, AssignmentStatus.RESERVED)
 
     def test_a_failed_retraction_releases_nothing(self):
         self.submit(self.study)
@@ -538,15 +570,120 @@ class ApprovalTestCase(StudyCreditTestCase):
         self.assertEqual(services.lab_balance(self.lab, Unit.POINT), 0)
         self.assertNoViolations()
 
-    def test_approving_a_study_with_no_credit_spends_nothing(self):
-        # A study submitted before the cutover holds no credit.
+    def submitted_before_the_cutover(self):
+        """A study under review that holds no credit, since the gate was not on yet."""
         study = self.make_study()
         with override_settings(ACCOUNTING_CHARGING_STARTS_AT=CUTOVER_TO_COME):
             self.submit(study)
+        self.assertFalse(StudyCreditAssignment.objects.filter(study=study).exists())
+        return study
+
+    def test_approving_a_study_submitted_before_the_cutover_takes_a_credit(self):
+        study = self.submitted_before_the_cutover()
+        lot = grant_credits(self.lab)
+        self.approve(study)
+
+        self.assertStateIs(study, "approved")
+        assignment = self.assignment(study)
+        self.assertEqual(assignment.status, AssignmentStatus.SPENT)
+        self.assertEqual(assignment.lot, lot)
+        self.assertEqual(assignment.reserved_by, self.staff)
+        self.assertEqual(
+            assignment.reserve_entry.memo,
+            f"Reserved for study {study.uuid} as it was approved",
+        )
+        self.assertEqual(list(self.allowances(study)), [assignment.allowance])
+        self.assertEqual(assignment.allowance.amount_granted, 200)
+        self.assertEqual(
+            self.entries(lot), [(EntryType.GRANT, 1), (EntryType.CONSUME, -1)]
+        )
+        self.assertNoViolations()
+
+    def test_approving_a_study_submitted_before_the_cutover_can_use_unlimited_credits(
+        self,
+    ):
+        study = self.submitted_before_the_cutover()
+        unlimited = grant_unlimited(self.lab)
+        self.approve(study)
+        assignment = self.assignment(study)
+        self.assertEqual(assignment.status, AssignmentStatus.SPENT)
+        self.assertEqual(assignment.lot, unlimited)
+        self.assertIsNone(assignment.allowance)
+        self.assertNoViolations()
+
+    def test_a_lab_with_no_credit_cannot_have_a_study_approved(self):
+        study = self.submitted_before_the_cutover()
+        with patch.object(Study, "notify_submitter_of_approval") as notify:
+            with self.assertRaises(services.InsufficientStudyCredits) as raised:
+                self.approve(study)
+        self.assertEqual(
+            str(raised.exception),
+            f'Cannot approve the study "{study.name}" ({study.id}): it needs a study '
+            "credit, and the lab's study credit balance for internal studies is 0. Grant "
+            "the lab a study credit on the admin site, then approve the study again.",
+        )
+        notify.assert_not_called()
+        self.assertStateIs(study, "submitted")
+        self.assertFalse(StudyCreditAssignment.objects.exists())
+
+        grant_credits(self.lab)
         self.approve(study)
         self.assertStateIs(study, "approved")
-        self.assertFalse(StudyCreditAssignment.objects.exists())
-        self.assertFalse(Lot.objects.exists())
+
+    def test_the_approval_refusal_speaks_of_the_lab_to_the_admin(self):
+        grant_credits(self.lab, 2, study_scope=StudyScope.EXTERNAL_ONLY)
+        grant_unlimited(self.lab, study_scope=StudyScope.EXTERNAL_ONLY)
+        lapse(grant_unlimited(self.lab, study_scope=StudyScope.INTERNAL_ONLY))
+        study = self.submitted_before_the_cutover()
+        with self.assertRaises(services.InsufficientStudyCredits) as raised:
+            self.approve(study)
+        message = str(raised.exception)
+        self.assertIn("The lab has 2 study credits, but none that can be", message)
+        self.assertIn("The lab's unlimited study credits do not cover", message)
+        self.assertIn("The lab's unlimited study credits ran until", message)
+        self.assertNotIn("our lab", message)
+
+    def test_a_reserved_credit_that_has_expired_stops_the_approval(self):
+        # Its allowance would inherit an expiry that has passed. What should happen
+        # instead is still to be decided, so staff are told how to replace the credit.
+        lot = grant_credits(self.lab, expires_at=timezone.now() + timedelta(days=30))
+        study = self.make_study()
+        self.submit(study)
+        lapse(lot)
+        with self.assertRaises(services.InsufficientStudyCredits) as raised:
+            self.approve(study)
+        message = str(raised.exception)
+        last_day = services.format_day(services.last_day_before(lot.expires_at))
+        self.assertIn(f"could be used until {last_day} and has expired.", message)
+        self.assertIn("Release it on its study credit assignment page", message)
+        self.assertStateIs(study, "submitted")
+        self.assertEqual(self.assignment(study).status, AssignmentStatus.RESERVED)
+
+        # Following the message works.
+        services.release_stuck_reservation(
+            self.assignment(study), reason="It expired", actor=self.staff
+        )
+        replacement = grant_credits(self.lab)
+        self.approve(study)
+        self.assertStateIs(study, "approved")
+        spent = StudyCreditAssignment.objects.get(
+            study=study, status=AssignmentStatus.SPENT
+        )
+        self.assertEqual(spent.lot, replacement)
+        self.assertEqual(spent.allowance.amount_granted, 200)
+        self.assertNoViolations()
+
+    def test_a_zero_point_credit_can_be_spent_after_it_expires(self):
+        # It mints no allowance, so its expiry leaves nothing unspendable.
+        lot = grant_credits(
+            self.lab, points_per_credit=0, expires_at=timezone.now() + timedelta(days=3)
+        )
+        study = self.make_study()
+        self.submit(study)
+        lapse(lot)
+        self.approve(study)
+        self.assertEqual(self.assignment(study).status, AssignmentStatus.SPENT)
+        self.assertFalse(self.allowances(study).exists())
 
 
 class ReleaseTestCase(StudyCreditTestCase):
