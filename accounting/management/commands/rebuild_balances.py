@@ -128,8 +128,13 @@ class Command(BaseCommand):
                 if lot.amount_remaining == ledger_sum:
                     continue
                 # The lot's check constraints: a deficit lot is granted 0 and may go below
-                # it; any other lot stays between 0 and amount_granted.
-                below_zero = ledger_sum < 0 and lot.grant_type != GrantType.DEFICIT
+                # it, as may an unlimited credit lot, whose balance is minus the studies it
+                # holds (P26); any other lot stays between 0 and amount_granted.
+                below_zero = (
+                    ledger_sum < 0
+                    and lot.grant_type != GrantType.DEFICIT
+                    and not lot.is_unlimited
+                )
                 if ledger_sum > lot.amount_granted or below_zero:
                     out_of_range.append(lot)
                     self._report_lot(

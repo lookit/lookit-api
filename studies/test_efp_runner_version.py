@@ -14,6 +14,7 @@ from django.core.cache import cache
 from django.test import TestCase, override_settings
 from parameterized import parameterized
 
+from accounting.tests import CUTOVER_TO_COME
 from studies.experiment_builder import get_branch_sha
 from studies.helpers import (
     EFP_LATEST_VERSION_NOT_ON_GITHUB,
@@ -601,7 +602,11 @@ class EFPRunnerVersionErrorTestCase(TestCase):
         self.assertEqual(error, EFP_VERSION_UNVERIFIABLE)
 
 
-@override_settings(EMBER_EXP_PLAYER_REPO=DEFAULT_REPO)
+# Before the accounting cutover, so the study-credit gate doesn't refuse these submissions; the
+# gate has its own tests in accounting.tests.test_study_credits.
+@override_settings(
+    EMBER_EXP_PLAYER_REPO=DEFAULT_REPO, ACCOUNTING_CHARGING_STARTS_AT=CUTOVER_TO_COME
+)
 class StudyEFPRunnerVersionTestCase(TestCase):
     """Study.get_efp_runner_version_error and the state transitions that use it."""
 

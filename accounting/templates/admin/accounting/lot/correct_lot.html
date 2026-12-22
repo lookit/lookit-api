@@ -46,6 +46,11 @@
                 The correction is written to the ledger as one ledger entry of type Adjustment, with your name and the reason.
                 Ledger entries cannot be changed or deleted: to undo a correction, make another one.
             </p>
+        {% elif original.is_unlimited %}
+            <p class="errornote">{{ unlimited_refusal }}</p>
+            <ul>
+                {% for step in unlimited_help %}<li>{{ step }}</li>{% endfor %}
+            </ul>
         {% else %}
             <p class="errornote">
                 This lot cannot be corrected, because it is a deficit or it has expired.

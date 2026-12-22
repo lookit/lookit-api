@@ -1,0 +1,54 @@
+{% extends "admin/base_site.html" %}
+{% load i18n admin_urls static %}
+{% block extrastyle %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static "admin/css/forms.css" %}">
+{% endblock extrastyle %}
+{% block coltype %}
+    colM
+{% endblock coltype %}
+{% block bodyclass %}
+    {{ block.super }} app-{{ opts.app_label }} model-{{ opts.model_name }} change-form
+{% endblock bodyclass %}
+{% block breadcrumbs %}
+    <div class="breadcrumbs">
+        <a href="{% url 'admin:index' %}">{% translate "Home" %}</a>
+        &rsaquo; <a href="{% url 'admin:app_list' app_label=opts.app_label %}">{{ opts.app_config.verbose_name }}</a>
+        &rsaquo; <a href="{% url opts|admin_urlname:'changelist' %}">{{ opts.verbose_name_plural|capfirst }}</a>
+        &rsaquo; <a href="{% url opts|admin_urlname:'change' original.pk %}">{{ original|truncatewords:"18" }}</a>
+        &rsaquo; {{ title }}
+    </div>
+{% endblock breadcrumbs %}
+{% block content %}
+    <div id="content-main">
+        <p>
+            The study <strong>{{ original.study.name }}</strong> ({{ original.study.state }}) holds a study credit from {{ original.lot }}.
+        </p>
+        {% if is_reserved %}
+            <p>
+                Releasing gives the credit back to its lot with a ledger entry of type Release, with your name and the reason.
+                If the lot has expired, an Expire entry follows it, so the credit is not usable again.
+                The study keeps its state: if it is still submitted, it is then under review without a credit, which audit_study_credits reports, and approving it takes another one.
+                Nothing releases a reservation on a timer; this page is the only way besides retracting or deleting the study.
+            </p>
+        {% else %}
+            <p class="errornote">Only a reserved study credit can be released; this one is {{ original.get_status_display|lower }}.</p>
+        {% endif %}
+        <form method="post">
+            {% csrf_token %}
+            {% if form.errors %}
+                <p class="errornote">
+                    {% blocktranslate count counter=form.errors.items|length %}Please correct the error below.{% plural %}Please correct the errors below.{% endblocktranslate %}
+                </p>
+                {{ form.non_field_errors }}
+            {% endif %}
+            {% for fieldset in adminform %}
+                {% include "admin/includes/fieldset.html" with heading_level=2 prefix="fieldset" id_prefix=0 id_suffix=forloop.counter0 %}
+            {% endfor %}
+            <div class="submit-row">
+                {% if is_reserved %}<input type="submit" class="default" value="Release the credit">{% endif %}
+                <a href="{% url opts|admin_urlname:'change' original.pk %}" class="closelink">{% translate "Cancel" %}</a>
+            </div>
+        </form>
+    </div>
+{% endblock content %}

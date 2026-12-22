@@ -50,13 +50,17 @@ transitions = [
         "trigger": "submit",
         "source": "created",
         "dest": "submitted",
-        "before": "check_efp_runner_version",
+        # The credit gate runs last, so a study refused for another reason reserves nothing.
+        "before": ["check_efp_runner_version", "check_and_reserve_study_credit"],
         "after": "notify_administrators_of_submission",
     },
     {
         "trigger": "approve",
         "source": "submitted",
         "dest": "approved",
+        # Approval spends the study's credit, so a study that cannot spend one is not
+        # approved, and its researchers get no approval email.
+        "before": "spend_study_credit",
         "after": "notify_submitter_of_approval",
     },
     {
@@ -84,18 +88,22 @@ transitions = [
             "deactivated",
         ],
         "dest": "archived",
+        "after": "release_study_credit_if_unapproved",
     },
     {
         "trigger": "retract",
         "source": "submitted",
         "dest": "retracted",
-        "after": "notify_administrators_of_retraction",
+        "after": [
+            "release_study_credit_if_unapproved",
+            "notify_administrators_of_retraction",
+        ],
     },
     {
         "trigger": "resubmit",
         "source": ["rejected", "retracted"],
         "dest": "submitted",
-        "before": "check_efp_runner_version",
+        "before": ["check_efp_runner_version", "check_and_reserve_study_credit"],
         "after": "notify_administrators_of_submission",
     },
     {

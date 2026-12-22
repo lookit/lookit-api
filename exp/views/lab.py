@@ -90,10 +90,16 @@ class LabDetailView(
 
         Balances are as of now: a lot granted for a later date, such as a later month of
         a fee waiver (P26), is listed as scheduled and is not in any total until then.
+
+        An unlimited credit lot is never shown as a number (P26): its balance is minus
+        the studies it holds. It is left out of the per-points rows and the total, which
+        count finite credits, and each active one gets its own "Unlimited" row.
         """
         now = timezone.now()
         credits_by_points = {}
         for lot in accounting.lot_balances(lab, Unit.STUDY_CREDIT, at=now):
+            if lot.is_unlimited:
+                continue
             # The credit deficit lot has no points_per_credit; it only affects the total.
             if lot.points_per_credit is not None and lot.balance:
                 credits_by_points[lot.points_per_credit] = (
@@ -111,6 +117,10 @@ class LabDetailView(
         return {
             "study_credits": accounting.lab_balance(lab, Unit.STUDY_CREDIT, at=now),
             "study_credits_by_points": sorted(credits_by_points.items(), reverse=True),
+            "study_credits_unlimited": [
+                accounting.describe_unlimited_lot(lot)
+                for lot in accounting.unlimited_credit_lots(lab, at=now)
+            ],
             "points_total": accounting.lab_balance(lab, Unit.POINT, at=now),
             "points_unassigned": unassigned,
             "points_by_study": sorted(
@@ -118,11 +128,19 @@ class LabDetailView(
             ),
             # Nothing can be spent from a lot before its granted_at, so what it holds
             # now is what it will hold when it becomes available.
-            "scheduled": list(
-                Lot.objects.filter(lab=lab, granted_at__gt=now)
+            "scheduled": [
+                {
+                    "lot": lot,
+                    "unlimited": (
+                        accounting.describe_unlimited_lot(lot)
+                        if lot.is_unlimited
+                        else None
+                    ),
+                }
+                for lot in Lot.objects.filter(lab=lab, granted_at__gt=now)
                 .select_related("study")
                 .order_by("granted_at", "unit", "id")
-            ),
+            ],
         }
 
 

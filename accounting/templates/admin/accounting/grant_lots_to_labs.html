@@ -34,9 +34,18 @@
                 <input type="hidden" name="_grant_step" value="confirm">
                 {% for field in form %}{{ field.as_hidden }}{% endfor %}
                 <p>
-                    <strong>Grant this to each of the {{ labs|length }} lab(s) below?</strong>
-                    Each lab gets its own lot. Ledger entries cannot be deleted, so a mistake has to be fixed with <em>Correct this lot</em> on the lot's page, or with a new lot.
+                    {% if confirm_question %}
+                        <strong>{{ confirm_question }}</strong>
+                    {% else %}
+                        <strong>Grant this to each of the {{ labs|length }} lab(s) below?</strong>
+                        Each lab gets its own lot. Ledger entries cannot be deleted, so a mistake has to be fixed with <em>Correct this lot</em> on the lot's page, or with a new lot.
+                    {% endif %}
                 </p>
+                {% if review_warnings %}
+                    <ul class="messagelist">
+                        {% for warning in review_warnings %}<li class="warning">{{ warning }}</li>{% endfor %}
+                    </ul>
+                {% endif %}
             {% else %}
                 <input type="hidden" name="_grant_step" value="review">
                 {% if form.errors %}
@@ -46,13 +55,42 @@
                     {{ form.non_field_errors }}
                 {% endif %}
             {% endif %}
-            {% for fieldset in adminform %}
-                {% include "admin/includes/fieldset.html" with heading_level=2 prefix="fieldset" id_prefix=0 id_suffix=forloop.counter0 %}
-            {% endfor %}
+            {% if summary %}
+                <fieldset class="module aligned">
+                    {% for label, value in summary %}
+                        <div class="form-row">
+                            <div class="flex-container">
+                                <label for="summary-{{ forloop.counter }}">{{ label }}:</label>
+                                <div class="readonly">
+                                    <output id="summary-{{ forloop.counter }}">{{ value|default:"-" }}</output>
+                                </div>
+                            </div>
+                        </div>
+                    {% endfor %}
+                </fieldset>
+            {% else %}
+                {% for fieldset in adminform %}
+                    {% include "admin/includes/fieldset.html" with heading_level=2 prefix="fieldset" id_prefix=0 id_suffix=forloop.counter0 %}
+                {% endfor %}
+            {% endif %}
             <fieldset class="module">
                 <h2>Labs ({{ labs|length }})</h2>
                 <ul>
-                    {% for lab in labs %}<li>{{ lab.name }}</li>{% endfor %}
+                    {% if lab_rows %}
+                        {% for row in lab_rows %}
+                            <li>
+                                {{ row.name }}
+                                {% if row.warning %}<strong>{{ row.warning }}</strong>{% endif %}
+                                {% if row.lines %}
+                                    <ul>
+                                        {% for line in row.lines %}<li>{{ line }}</li>{% endfor %}
+                                    </ul>
+                                {% endif %}
+                            </li>
+                        {% endfor %}
+                    {% else %}
+                        {% for lab in labs %}<li>{{ lab.name }}</li>{% endfor %}
+                    {% endif %}
                 </ul>
             </fieldset>
             <div class="submit-row">

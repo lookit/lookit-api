@@ -592,3 +592,26 @@ if ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT.tzinfo is None:
     ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT = (
         ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT.replace(tzinfo=ZoneInfo(TIME_ZONE))
     )
+
+# The time zone in which accounting dates become times: a lot granted "on" a date is granted at
+# midnight at the start of that date here, and one that runs "until" a date expires at midnight
+# at the end of it (accounting spec P24, P26).
+ACCOUNTING_TIMEZONE = "America/New_York"
+
+# The accounting cutover (accounting spec P10): ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT unless set,
+# in ISO format (TIME_ZONE unless it has a UTC offset), and never earlier than it (system check
+# accounting.E001). Responses created before it are never charged. The study-credit submission
+# gate (P13, P14) turns itself on at this moment too: from then on, a study can be submitted only
+# if its lab has a study credit that covers it, and check_ledger and audit_study_credits expect
+# every study last submitted at or after it to hold one (invariant 10). Approval spends the
+# study's credit, so a study submitted before it and approved after it takes one then. To
+# postpone the gate, move this date later before it passes.
+ACCOUNTING_CHARGING_STARTS_AT = (
+    datetime.fromisoformat(os.environ["ACCOUNTING_CHARGING_STARTS_AT"])
+    if os.environ.get("ACCOUNTING_CHARGING_STARTS_AT")
+    else ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT
+)
+if ACCOUNTING_CHARGING_STARTS_AT.tzinfo is None:
+    ACCOUNTING_CHARGING_STARTS_AT = ACCOUNTING_CHARGING_STARTS_AT.replace(
+        tzinfo=ZoneInfo(TIME_ZONE)
+    )
