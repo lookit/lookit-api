@@ -801,6 +801,18 @@ class Study(models.Model):
                     f'Study "{self.name}" has reached the response limit ({self.tallied_response_count}/{self.max_responses}).',
                 )
 
+    def check_and_pause_if_out_of_points(self) -> bool:
+        """After one of this study's responses becomes tallied: if the lab has run out of
+        points, pause the lab's active studies, as the cutover sweep does, and email their
+        researchers. Does nothing before the accounting cutover. Never raises.
+
+        Returns whether this study was paused.
+        """
+        from accounting import points_gate
+
+        result = points_gate.pause_lab_if_out_of_points(self)
+        return bool(result) and self.id in result["study_ids"]
+
     @property
     def consent_videos(self):
         return self.videos.filter(is_consent_footage=True)
@@ -1033,6 +1045,22 @@ class Study(models.Model):
                 f'Cannot activate the study "{self.name}" ({self.id}) because it has reached its maximum number of responses. Be sure to handle all pending consents and review existing responses, as this may open up slots. Then increase the response limit in the Study Ad if necessary, and try starting the study again.'
             )
 
+    def check_if_allowance_exhausted(self, ev):
+        """From the accounting cutover, refuse to activate a study with no points to spend.
+
+        A thin wrapper: accounting.points_gate decides. This is the interim check, on the
+        points spendable now; Stage 8's quota replaces it (P18).
+
+        :param ev: The event object
+        :type ev: transitions.core.EventData
+        :raise: RuntimeError
+        """
+        from accounting import points_gate
+
+        refusal = points_gate.activation_refusal(self)
+        if refusal:
+            raise RuntimeError(refusal)
+
     def get_efp_runner_version_error(self):
         """Check whether this study's pinned experiment runner version is still usable.
 
@@ -1077,6 +1105,20 @@ class Study(models.Model):
 
         services.check_and_reserve_study_credit(self, actor=ev.kwargs.get("user"))
 
+    def check_and_take_study_credit(self, ev):
+        """Make sure the study holds a spent credit as it starts (decisions 2026-12-21).
+
+        Approval spends a study's credit, so this is for the studies approved before the
+        cutover, which need one to run from then on: the first start after it takes a credit
+        and spends it at once. Any other study takes nothing here. A lab without a usable
+        credit gets InsufficientStudyCredits, a RuntimeError, so the study stays where it
+        is and the researcher sees the message. Runs inside the transition's savepoint, so
+        a later refusal undoes the credit. Does nothing before the gate turns on.
+        """
+        from accounting import services
+
+        services.check_and_take_study_credit(self, actor=ev.kwargs.get("user"))
+
     def spend_study_credit(self, ev):
         """Spend the study's credit as part of its approval (P14, P15).
 
@@ -1105,12 +1147,13 @@ class Study(models.Model):
         )
 
     def require_study_credit(self, ev):
-        """Refuse to save a study as submitted without a study credit, or as approved
-        without a spent one (P13, P14).
+        """Refuse to save a study as submitted without a study credit, or as approved or
+        active without a spent one (P13, P14).
 
-        The submit, resubmit and approve hooks reserve and spend the credit; this catches
-        any other way into those states, such as the machine's automatic to_submitted() or
-        to_approved(), or a transition added later without the hook. It runs inside the
+        The submit, resubmit, approve and activate hooks reserve and spend the credit; this
+        catches any other way into those states, such as the machine's automatic
+        to_submitted() or to_active(), or a transition added later without the hook. It
+        runs inside the
         transition's savepoint, so raising undoes the transition.
         """
         from accounting import services
@@ -1245,7 +1288,7 @@ class Study(models.Model):
 
     # Runs for every transition to save state and log action
     def _finalize_state_change(self, ev):
-        if ev.transition.dest in ("submitted", "approved"):
+        if ev.transition.dest in ("submitted", "approved", "active"):
             ev.model.require_study_credit(ev)
         ev.model.status_change_date = dutimezone.now()
         ev.model.save()
