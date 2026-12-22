@@ -34,10 +34,10 @@ SUPPORT_CONTACT = "CHS staff at support@childrenhelpingscience.org"
 
 
 class InsufficientStudyCredits(RuntimeError):
-    """The lab cannot admit a study for submission (P13).
+    """The lab has no study credit to admit a study for submission or approval (P13, P14).
 
-    A RuntimeError, so a failed submit or resubmit surfaces to the researcher the same way
-    as the other ``before``-hook failures on Study (check_if_built and the rest).
+    A RuntimeError, so a failed submit, resubmit or approve surfaces to the user the same
+    way as the other ``before``-hook failures on Study (check_if_built and the rest).
     """
 
 
@@ -599,14 +599,23 @@ def _study_type_name(study) -> str:
     return "external" if study.study_type.is_external else "internal"
 
 
-def _insufficient_credits_message(study, *, at, unlimited_refused: bool) -> str:
-    """The researcher-facing refusal for a study the lab cannot admit (P13)."""
+def _insufficient_credits_message(
+    study, *, at, unlimited_refused: bool, action: str = "submit"
+) -> str:
+    """The refusal for a study the lab cannot admit (P13).
+
+    ``action`` is "submit", which the lab's researchers read, or "approve", for a study
+    that holds no credit when it is approved, which an admin reads.
+    """
     lab = study.lab
     kind = _study_type_name(study)
     usable = lab_credit_balance(lab, at=at, study=study)
+    approving = action == "approve"
+    needs = " it needs a study credit, and" if approving else ""
+    your = "the" if approving else "your"
     sentences = [
-        f'Cannot submit the study "{study.name}" ({study.id}): your lab\'s study '
-        f"credit balance for {kind} studies is {usable}."
+        f'Cannot {action} the study "{study.name}" ({study.id}):{needs} {your} lab\'s '
+        f"study credit balance for {kind} studies is {usable}."
     ]
     if unlimited_refused:
         sentences.append(
@@ -618,7 +627,8 @@ def _insufficient_credits_message(study, *, at, unlimited_refused: bool) -> str:
     total = lab_credit_balance(lab, at=at)
     if usable <= 0 < total:
         sentences.append(
-            f"Your lab has {total} study credit{'s' if total != 1 else ''}, but none "
+            f"{your.capitalize()} lab has {total} study "
+            f"credit{'s' if total != 1 else ''}, but none "
             f"that can be used for {kind} studies."
         )
     other_unlimited = unlimited_credit_lots(lab, at=at).exclude(
@@ -626,7 +636,8 @@ def _insufficient_credits_message(study, *, at, unlimited_refused: bool) -> str:
     )
     if other_unlimited.exists():
         sentences.append(
-            f"Your lab's unlimited study credits do not cover {kind} studies."
+            f"{your.capitalize()} lab's unlimited study credits do not cover {kind} "
+            "studies."
         )
     ended = (
         Lot.objects.filter(
@@ -644,11 +655,26 @@ def _insufficient_credits_message(study, *, at, unlimited_refused: bool) -> str:
         and not unlimited_credit_lots(lab, at=at, study=study).exists()
     ):
         sentences.append(
-            "Your lab's unlimited study credits ran until "
+            f"{your.capitalize()} lab's unlimited study credits ran until "
             f"{format_day(unlimited_last_day(ended))} and have ended."
         )
-    sentences.append(f"Please contact {SUPPORT_CONTACT} for study credits.")
+    if approving:
+        sentences.append(
+            "Grant the lab a study credit on the admin site, then approve the study again."
+        )
+    else:
+        sentences.append(f"Please contact {SUPPORT_CONTACT} for study credits.")
     return " ".join(sentences)
+
+
+def _expired_reservation_message(study, lot: Lot) -> str:
+    """The refusal to approve a study whose reserved credit has expired since (P14)."""
+    return (
+        f'Cannot approve the study "{study.name}" ({study.id}): the study credit '
+        f"reserved for it could be used until {format_day(last_day_before(lot.expires_at))} "
+        "and has expired. Release it on its study credit assignment page on the admin "
+        "site, make sure the lab has another study credit, then approve the study again."
+    )
 
 
 def _lock_study(study):
@@ -682,21 +708,25 @@ def credit_gate_is_on(at=None) -> bool:
     return (at or timezone.now()) >= settings.ACCOUNTING_CHARGING_STARTS_AT
 
 
-def holds_study_credit(study) -> bool:
-    """Whether ``study`` holds a RESERVED or SPENT credit assignment."""
-    return (
-        StudyCreditAssignment.objects.filter(study=study)
-        .exclude(status=AssignmentStatus.RELEASED)
-        .exists()
-    )
+def holds_study_credit(study, *, spent: bool = False) -> bool:
+    """Whether ``study`` holds a RESERVED or SPENT credit assignment, or with ``spent``,
+    a SPENT one."""
+    held = [AssignmentStatus.SPENT]
+    if not spent:
+        held.append(AssignmentStatus.RESERVED)
+    return StudyCreditAssignment.objects.filter(study=study, status__in=held).exists()
 
 
 # The states a study is in when it gives back an unapproved credit (P14).
 RELEASING_STATES = ("retracted", "archived")
 
 
-def _reserve(study, *, actor=None) -> StudyCreditAssignment:
-    """The gate itself, whether or not it is on yet (P13, P14)."""
+def _reserve(study, *, actor=None, action: str = "submit") -> StudyCreditAssignment:
+    """The gate itself, whether or not it is on yet (P13, P14).
+
+    ``action`` is "approve" when a study that holds no credit takes one as it is approved:
+    it names the action in the refusal and in the CONSUME row's memo.
+    """
     with transaction.atomic():
         _lock_study(study)
         now = timezone.now()
@@ -727,7 +757,9 @@ def _reserve(study, *, actor=None) -> StudyCreditAssignment:
             )
         if lot is None:
             raise InsufficientStudyCredits(
-                _insufficient_credits_message(study, at=now, unlimited_refused=False)
+                _insufficient_credits_message(
+                    study, at=now, unlimited_refused=False, action=action
+                )
             )
 
         entry = _post(
@@ -738,7 +770,8 @@ def _reserve(study, *, actor=None) -> StudyCreditAssignment:
             effective_at=now,
             actor=actor,
             study=study,
-            memo=f"Reserved for study {study.uuid}",
+            memo=f"Reserved for study {study.uuid}"
+            + (" as it was approved" if action == "approve" else ""),
         )
         return StudyCreditAssignment.objects.create(
             study=study,
@@ -775,6 +808,10 @@ def check_and_reserve_study_credit(
 
 
 def _spend(study, *, actor=None) -> Lot | None:
+    """Spend the study's live credit (P14, P15).
+
+    This doesn't check whether the gate is on: its callers must.
+    """
     with transaction.atomic():
         _lock_study(study)
         assignment = _live_assignment(study, lock=True)
@@ -786,6 +823,12 @@ def _spend(study, *, actor=None) -> Lot | None:
         allowance = None
         if assignment.points_per_credit:
             credit_lot = assignment.lot
+            if credit_lot.expires_at is not None and credit_lot.expires_at <= now:
+                # The allowance would inherit an expiry that has passed, leaving the study
+                # with no points to spend.
+                raise InsufficientStudyCredits(
+                    _expired_reservation_message(study, credit_lot)
+                )
             allowance = grant(
                 study.lab,
                 assignment.points_per_credit,
@@ -806,20 +849,42 @@ def _spend(study, *, actor=None) -> Lot | None:
         return allowance
 
 
+def _take(study, *, actor=None, action: str) -> StudyCreditAssignment:
+    """Make sure ``study`` holds a SPENT credit.
+
+    Reserves one first if the study holds none, in P13's order. ``action`` is as in
+    ``_reserve``. This doesn't check whether the gate is on: its callers must.
+    """
+    with transaction.atomic():
+        _lock_study(study)
+        assignment = _live_assignment(study, lock=True)
+        if assignment is None:
+            assignment = _reserve(study, actor=actor, action=action)
+        if assignment.status == AssignmentStatus.RESERVED:
+            _spend(study, actor=actor)
+            assignment.refresh_from_db()
+        return assignment
+
+
 def spend_study_credit(study, *, actor=None) -> Lot | None:
-    """Spend the study's reserved credit on approval (P14, P15).
+    """Spend the study's credit on approval, returning its allowance (P14, P15).
 
     Moves the assignment to SPENT and mints the study's allowance: a POINT
     STUDY_ALLOWANCE lot of the snapshotted points_per_credit, inheriting the credit lot's
     expires_at and study_scope. Writes no row against the credit lot, whose balance moved at
     reservation. Idempotent: returns the existing allowance if already spent.
 
+    A study with no live assignment, because it was submitted before the cutover, reserves
+    a credit now, in P13's order, and spends it. Raises InsufficientStudyCredits if the lab
+    has none that covers the study, and if the reserved credit is worth points but has
+    expired, so the study is not approved.
+
     Returns None, minting nothing, for a zero-point credit (every unlimited lot's included),
-    for a study with no live assignment, and before the gate is on.
+    and before the gate is on.
     """
     if not credit_gate_is_on():
         return None
-    return _spend(study, actor=actor)
+    return _take(study, actor=actor, action="approve").allowance
 
 
 def _release(
