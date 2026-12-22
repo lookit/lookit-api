@@ -129,6 +129,27 @@ def studies_missing_a_credit():
     )
 
 
+def studies_approved_without_spending_a_credit():
+    """Studies approved since the cutover that hold no SPENT credit (invariant 10).
+
+    Approval spends the study's credit, and nothing gives back a spent one, so this holds in
+    every state, archived included. A study last approved before the cutover is exempt.
+    """
+    last_approved = Subquery(
+        StudyLog.objects.filter(study=OuterRef("pk"), action="approved")
+        .order_by("-created_at")
+        .values("created_at")[:1]
+    )
+    spent = StudyCreditAssignment.objects.filter(
+        study=OuterRef("pk"), status=AssignmentStatus.SPENT
+    )
+    return (
+        Study.objects.annotate(last_approved=last_approved)
+        .filter(last_approved__gte=settings.ACCOUNTING_CHARGING_STARTS_AT)
+        .exclude(Exists(spent))
+    )
+
+
 def study_credit_checks():
     """The study-credit checks shared by check_ledger and audit_study_credits."""
     minted_allowances = Subquery(
@@ -158,6 +179,12 @@ def study_credit_checks():
             10,
             "study(ies) submitted since the cutover with no live credit assignment",
             studies_missing_a_credit(),
+            "id",
+        ),
+        (
+            10,
+            "study(ies) approved since the cutover with no spent credit assignment",
+            studies_approved_without_spending_a_credit(),
             "id",
         ),
         (
