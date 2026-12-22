@@ -1253,6 +1253,43 @@ class Study(models.Model):
             **context,
         )
 
+    def _notify_researchers_of_accounting_pause(self, template, subject):
+        from accounting.services import SUPPORT_CONTACT
+
+        context = {
+            "study_name": self.name,
+            "study_id": self.pk,
+            "study_uuid": str(self.uuid),
+            "lab_name": self.lab.name,
+            "support_contact": SUPPORT_CONTACT,
+        }
+        send_mail.delay(
+            template,
+            f"{self.name}: {subject}",
+            settings.EMAIL_FROM_ADDRESS,
+            bcc=list(
+                self.users_with_study_perms(
+                    StudyPermission.CHANGE_STUDY_STATUS
+                ).values_list("username", flat=True)
+            ),
+            **context,
+        )
+
+    def notify_researchers_of_points_pause(self):
+        """Tell researchers the study was paused because the lab has no points."""
+        self._notify_researchers_of_accounting_pause(
+            "notify_researchers_of_points_pause",
+            "Study paused - your lab has no points",
+        )
+
+    def notify_researchers_of_credit_pause(self):
+        """Tell researchers the accounting cutover paused the study because the lab's study
+        credits cannot cover all its active studies."""
+        self._notify_researchers_of_accounting_pause(
+            "notify_researchers_of_credit_pause",
+            "Study paused - your lab needs study credits",
+        )
+
     def notify_administrators_of_deactivation(self, ev):
         context = {
             "lab_name": self.lab.name,
