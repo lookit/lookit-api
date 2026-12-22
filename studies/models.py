@@ -2253,6 +2253,8 @@ def update_is_tallied_on_response_save(sender, instance, update_fields, **kwargs
             return
         instance.is_tallied = new_value
         instance.study.check_and_pause_if_at_max_responses(send_researcher_email=True)
+        if instance.effective_is_tallied:
+            instance.study.check_and_pause_if_out_of_points()
 
 
 @receiver(post_save, sender=ConsentRuling)
@@ -2286,3 +2288,5 @@ def update_is_tallied_on_consent_ruling_save(sender, instance, **kwargs):
     response.is_tallied = new_value
     if old_value != new_value:
         response.study.check_and_pause_if_at_max_responses(send_researcher_email=True)
+        if response.effective_is_tallied:
+            response.study.check_and_pause_if_out_of_points()
