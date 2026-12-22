@@ -24,6 +24,7 @@ from django_dynamic_fixture import G
 from guardian.shortcuts import assign_perm, get_objects_for_user
 from parameterized import parameterized
 
+from accounting.tests import CUTOVER_TO_COME
 from accounts.backends import TWO_FACTOR_AUTH_SESSION_KEY
 from accounts.models import Child, User
 from exp.views.mixins import ResearcherLoginRequiredMixin
@@ -752,6 +753,9 @@ class ChangeStudyStatusViewTestCase(TestCase):
         mock_request.POST.keys.assert_not_called()
 
 
+# Before the accounting cutover, so activating doesn't need points; the points check has its
+# own tests in accounting.tests.test_points_gate.
+@override_settings(ACCOUNTING_CHARGING_STARTS_AT=CUTOVER_TO_COME)
 @override_settings(CELERY_TASK_ALWAYS_EAGER=True)
 @override_settings(CELERY_TASK_EAGER_PROPAGATES=True)
 @patch("studies.helpers.send_mail")
@@ -1782,6 +1786,9 @@ class StudyListViewTestCase(TestCase):
 # - check for correct redirect
 
 
+# Before the accounting cutover, so a tallied response of a lab with no points doesn't pause
+# the study; that pause has its own tests in accounting.tests.test_points_gate.
+@override_settings(ACCOUNTING_CHARGING_STARTS_AT=CUTOVER_TO_COME)
 @override_settings(CELERY_TASK_ALWAYS_EAGER=True)
 @override_settings(CELERY_TASK_EAGER_PROPAGATES=True)
 @patch("studies.helpers.send_mail")

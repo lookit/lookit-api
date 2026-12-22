@@ -15,6 +15,7 @@ from django_dynamic_fixture import G, N
 from guardian.shortcuts import assign_perm
 from more_itertools import quantify
 
+from accounting.tests import CUTOVER_TO_COME
 from accounts.models import Child, Message, User
 from studies.helpers import (
     ResponseEligibility,
@@ -1515,6 +1516,9 @@ class StudyModelTestCase(TestCase):
         study.refresh_from_db()
         self.assertEqual(study.state, "paused")
 
+    # Before the accounting cutover, so activating doesn't need points; the points check has
+    # its own tests in accounting.tests.test_points_gate.
+    @override_settings(ACCOUNTING_CHARGING_STARTS_AT=CUTOVER_TO_COME)
     def test_can_activate_when_below_max_responses(self):
         """Activating a study below max_responses succeeds when the study is otherwise ready."""
         study = self._create_study_with_lab("Can Activate", max_responses=3)
