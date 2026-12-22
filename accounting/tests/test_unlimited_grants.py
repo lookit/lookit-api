@@ -631,6 +631,23 @@ class GrantUnlimitedCreditsActionTestCase(AdminTestCase):
         self.assertContains(response, description)
         self.assertFalse(Lot.objects.exists())
 
+    def test_review_ties_each_label_to_its_value(self):
+        response = self.post("review")
+        summary = response.context["summary"]
+        self.assertTrue(summary)
+        for number, (label, value) in enumerate(summary, start=1):
+            with self.subTest(label=label):
+                self.assertContains(
+                    response,
+                    f'<label for="summary-{number}">{label}:</label>',
+                    html=True,
+                )
+                self.assertContains(
+                    response,
+                    f'<output id="summary-{number}">{value or "-"}</output>',
+                    html=True,
+                )
+
     def test_review_warns_about_an_overlap(self):
         existing = services.grant_unlimited_credits(
             self.labs[1],
