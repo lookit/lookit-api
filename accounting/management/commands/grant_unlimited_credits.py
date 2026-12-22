@@ -8,6 +8,7 @@ from accounting import services
 from accounting.management.commands._granting import (
     add_common_arguments,
     day,
+    error_text,
     get_actor,
     get_labs,
     lab_label,
@@ -88,13 +89,10 @@ class Command(BaseCommand):
                         notes=options["notes"],
                     )
             except (ValidationError, ValueError) as error:
-                message = (
-                    " ".join(error.messages)
-                    if isinstance(error, ValidationError)
-                    else str(error)
-                )
                 self.stderr.write(
-                    self.style.ERROR(f"{lab_label(lab)}: not granted. {message}")
+                    self.style.ERROR(
+                        f"{lab_label(lab)}: not granted. {error_text(error)}"
+                    )
                 )
                 failed.append(lab)
                 continue

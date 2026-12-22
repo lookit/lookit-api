@@ -2,6 +2,7 @@
 
 from datetime import date
 
+from django.core.exceptions import ValidationError
 from django.core.management.base import CommandError
 
 from accounting.models import StudyScope
@@ -70,3 +71,10 @@ def get_actor(email):
 
 def lab_label(lab) -> str:
     return f"{lab.name} (lab {lab.pk})"
+
+
+def error_text(error) -> str:
+    """The error as a sentence: str() of a ValidationError is a list of its messages."""
+    if isinstance(error, ValidationError):
+        return " ".join(error.messages)
+    return str(error)
