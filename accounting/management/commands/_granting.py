@@ -2,10 +2,10 @@
 
 from datetime import date
 
-from django.contrib.auth import get_user_model
 from django.core.management.base import CommandError
 
 from accounting.models import StudyScope
+from accounts.models import User
 from studies.models import Lab
 
 
@@ -59,7 +59,6 @@ def get_labs(pks) -> list:
 def get_actor(email):
     if not email:
         return None
-    User = get_user_model()
     try:
         actor = User.objects.get(username__iexact=email)
     except User.DoesNotExist as error:
