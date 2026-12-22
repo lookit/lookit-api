@@ -2,11 +2,12 @@ import datetime
 from unittest.mock import patch
 
 from django.conf import settings
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.utils import timezone
 from django_dynamic_fixture import G
 from guardian.shortcuts import assign_perm
 
+from accounting.tests import CUTOVER_TO_COME
 from accounts.models import Child, User
 from studies.helpers import ResponseEligibility
 from studies.models import ConsentRuling, Lab, Response, Study, StudyType, Video
@@ -569,6 +570,9 @@ def _eligible_study(lab, study_type):
     )
 
 
+# Before the accounting cutover, so a tallied response of a lab with no points doesn't pause
+# the study; that pause has its own tests in accounting.tests.test_points_gate.
+@override_settings(ACCOUNTING_CHARGING_STARTS_AT=CUTOVER_TO_COME)
 class IsTalliedSignalTestCase(TestCase):
     """Tests that post_save signals keep is_tallied in sync with compute_is_tallied()."""
 

@@ -1369,6 +1369,9 @@ class StudyModelTestCase(TestCase):
 
         self.assertEqual(study.state, "created")
 
+    # Before the accounting cutover, so a tallied response of a lab with no points doesn't
+    # pause the study; that pause has its own tests in accounting.tests.test_points_gate.
+    @override_settings(ACCOUNTING_CHARGING_STARTS_AT=CUTOVER_TO_COME)
     def test_check_and_pause_if_at_max_responses_not_reached(self):
         """Active study that hasn't reached max_responses should not pause."""
         study = self._create_study_with_lab(
@@ -1405,6 +1408,9 @@ class StudyModelTestCase(TestCase):
 
         self.assertEqual(study.state, "paused")
 
+    # Before the accounting cutover, so a tallied response of a lab with no points doesn't
+    # pause the study; that pause has its own tests in accounting.tests.test_points_gate.
+    @override_settings(ACCOUNTING_CHARGING_STARTS_AT=CUTOVER_TO_COME)
     @patch("studies.models.send_mail")
     def test_check_and_pause_sends_researcher_email_when_requested(
         self, mock_send_mail
