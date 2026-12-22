@@ -13,15 +13,14 @@ from accounting.invariants import (
 from accounting.models import AssignmentStatus, StudyCreditAssignment
 
 DEFAULT_DAYS = 30
-APPROVED_STATES = ("approved", "active", "paused", "deactivated")
 
 
 class Command(BaseCommand):
     help = (
         "Check study credits: invariants 10 and 11, that every credit assignment has a "
-        "credit lot, and that no reserved credit was left behind by an approval, "
-        "retraction or archive. Also lists studies that have held a reserved credit "
-        "with no state change for --days days, which is a report, not a failure. "
+        "credit lot, and that no reserved credit was left behind by a retraction or "
+        "archive. Also lists studies that have held a reserved credit with no state "
+        "change for --days days, which is a report, not a failure. "
         "Read-only and safe to run against production. Exits non-zero on any violation."
     )
 
@@ -79,13 +78,6 @@ class Command(BaseCommand):
         )
         checks = [
             *study_credit_checks(),
-            (
-                "spend",
-                "reserved credit(s) on an approved study (the spend after approval did "
-                "not happen)",
-                reserved.filter(study__state__in=APPROVED_STATES),
-                "id",
-            ),
             (
                 "release",
                 "reserved credit(s) on a study that is not under review or running (the "

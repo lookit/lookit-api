@@ -603,8 +603,9 @@ ACCOUNTING_TIMEZONE = "America/New_York"
 # accounting.E001). Responses created before it are never charged. The study-credit submission
 # gate (P13, P14) turns itself on at this moment too: from then on, a study can be submitted only
 # if its lab has a study credit that covers it, and check_ledger and audit_study_credits expect
-# every study last submitted at or after it to hold one (invariant 10). Studies submitted
-# before it are left alone. To postpone the gate, move this date later before it passes.
+# every study last submitted at or after it to hold one (invariant 10). Approval spends the
+# study's credit, so a study submitted before it and approved after it takes one then. To
+# postpone the gate, move this date later before it passes.
 ACCOUNTING_CHARGING_STARTS_AT = (
     datetime.fromisoformat(os.environ["ACCOUNTING_CHARGING_STARTS_AT"])
     if os.environ.get("ACCOUNTING_CHARGING_STARTS_AT")

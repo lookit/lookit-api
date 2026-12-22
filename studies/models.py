@@ -429,12 +429,11 @@ class AtomicEvent(Event):
     transitions runs an event's ``before`` hooks, the state change, the ``after`` hooks and
     Study._finalize_state_change one after another, with nothing to undo the earlier ones
     when a later one raises. Running them all in one savepoint means a failure anywhere
-    rolls back everything the transition wrote, including the study credit that the
-    submission gate reserved in its ``before`` hook. That holds even though
-    ChangeStudyStatusView catches the error and the request still commits
+    rolls back everything the transition wrote, including the study credit that a
+    ``before`` hook reserved for a submission or spent for an approval. That holds even
+    though ChangeStudyStatusView catches the error and the request still commits
     (ATOMIC_REQUESTS). Callbacks registered with transaction.on_commit inside the savepoint
-    are discarded with it, so a failed approval spends no credit and a failed retraction
-    releases none.
+    are discarded with it, so a failed retraction releases no credit.
 
     Every event the machine creates uses this class, the automatic ``to_<state>`` ones
     included.
@@ -1079,18 +1078,17 @@ class Study(models.Model):
         services.check_and_reserve_study_credit(self, actor=ev.kwargs.get("user"))
 
     def spend_study_credit(self, ev):
-        """Spend the study's reserved credit once its approval commits (P14, P15).
+        """Spend the study's credit as part of its approval (P14, P15).
 
-        The approval is already decided, so only bookkeeping remains: it runs after commit,
-        and a failure is logged rather than undoing the approval. The study then still holds
-        a reserved credit, which audit_study_credits reports.
+        Runs inline in the ``before`` phase of approve, inside the transition's savepoint,
+        so a study is never approved without spending a credit. A study submitted before
+        the cutover holds none yet, and takes one now. If the lab has no usable credit,
+        this raises InsufficientStudyCredits, a RuntimeError: the study stays submitted and
+        the admin sees the message. Does nothing before the gate turns on.
         """
         from accounting import services
 
-        actor = ev.kwargs.get("user")
-        transaction.on_commit(
-            lambda: services.spend_study_credit(self, actor=actor), robust=True
-        )
+        services.spend_study_credit(self, actor=ev.kwargs.get("user"))
 
     def release_study_credit_if_unapproved(self, ev):
         """Give back the study's credit once its retraction or deletion commits (P14).
@@ -1107,19 +1105,24 @@ class Study(models.Model):
         )
 
     def require_study_credit(self, ev):
-        """Refuse to save a study as submitted without a study credit (P13).
+        """Refuse to save a study as submitted without a study credit, or as approved
+        without a spent one (P13, P14).
 
-        The submit and resubmit hooks reserve the credit; this catches any other way into
-        "submitted", such as the machine's automatic to_submitted(), or a transition added
-        later without the hook. It runs inside the transition's savepoint, so raising
-        undoes the transition.
+        The submit, resubmit and approve hooks reserve and spend the credit; this catches
+        any other way into those states, such as the machine's automatic to_submitted() or
+        to_approved(), or a transition added later without the hook. It runs inside the
+        transition's savepoint, so raising undoes the transition.
         """
         from accounting import services
 
-        if services.credit_gate_is_on() and not services.holds_study_credit(self):
+        spent = ev.transition.dest != "submitted"
+        if services.credit_gate_is_on() and not services.holds_study_credit(
+            self, spent=spent
+        ):
             raise RuntimeError(
                 f'Cannot {ev.event.name} the study "{self.name}" ({self.id}): it holds no '
-                f"study credit. Please contact {services.SUPPORT_CONTACT}."
+                f"{'spent ' if spent else ''}study credit. Please contact "
+                f"{services.SUPPORT_CONTACT}."
             )
 
     def check_efp_runner_version(self, ev):
@@ -1242,7 +1245,7 @@ class Study(models.Model):
 
     # Runs for every transition to save state and log action
     def _finalize_state_change(self, ev):
-        if ev.transition.dest == "submitted":
+        if ev.transition.dest in ("submitted", "approved"):
             ev.model.require_study_credit(ev)
         ev.model.status_change_date = dutimezone.now()
         ev.model.save()

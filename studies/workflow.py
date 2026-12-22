@@ -58,7 +58,10 @@ transitions = [
         "trigger": "approve",
         "source": "submitted",
         "dest": "approved",
-        "after": ["spend_study_credit", "notify_submitter_of_approval"],
+        # Approval spends the study's credit, so a study that cannot spend one is not
+        # approved, and its researchers get no approval email.
+        "before": "spend_study_credit",
+        "after": "notify_submitter_of_approval",
     },
     {
         "trigger": "reject",
