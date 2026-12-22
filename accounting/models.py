@@ -532,8 +532,6 @@ class StudyCreditAssignment(models.Model):
     always set.
     """
 
-    Status = AssignmentStatus
-
     uuid = models.UUIDField(default=uuid.uuid4, unique=True)
     study = models.ForeignKey(
         STUDY_MODEL, on_delete=models.PROTECT, related_name="credit_assignments"
@@ -552,7 +550,7 @@ class StudyCreditAssignment(models.Model):
         related_name="credit_assignments",
         help_text="The study credit lot the credit came from, finite or unlimited.",
     )
-    status = models.CharField(max_length=16, choices=Status.choices)
+    status = models.CharField(max_length=16, choices=AssignmentStatus.choices)
     points_per_credit = models.PositiveIntegerField(
         null=True,
         blank=True,
