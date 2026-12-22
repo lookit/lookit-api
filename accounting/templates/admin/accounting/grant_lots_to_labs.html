@@ -60,8 +60,10 @@
                     {% for label, value in summary %}
                         <div class="form-row">
                             <div class="flex-container">
-                                <label>{{ label }}:</label>
-                                <div class="readonly">{{ value|default:"-" }}</div>
+                                <label for="summary-{{ forloop.counter }}">{{ label }}:</label>
+                                <div class="readonly">
+                                    <output id="summary-{{ forloop.counter }}">{{ value|default:"-" }}</output>
+                                </div>
                             </div>
                         </div>
                     {% endfor %}
