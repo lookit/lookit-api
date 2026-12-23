@@ -3,7 +3,7 @@ from django.db.models import Q, Sum, Value
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
-from accounting import services
+from accounting import points_gate, services
 from accounting.models import Lot
 from project.celery import app
 
@@ -41,3 +41,23 @@ def expire_lots():
         if entry is not None:
             expired += 1
     return {"expired": expired, "failed": failed}
+
+
+@app.task
+def sweep_studies_at_cutover():
+    """Nightly: on the run that falls in the day after the accounting cutover, make every
+    active study either hold a study credit or stop (decisions 2026-12-20 and 2026-12-21).
+
+    Lab by lab, the active studies with no credit each take one, all or none; a lab whose
+    credits cannot cover them all has those studies paused. Then the active studies of every
+    lab with no spendable points are paused.
+
+    Every other run does nothing, so the sweep happens once, on the first night of the
+    cutover. A study a lab starts afterwards takes a credit and needs points to start (the
+    checks on activation), so the sweep never needs to run again. The beat schedule is
+    registered in accounting/migrations. To run it by hand, use the
+    sweep_studies_at_cutover command.
+    """
+    if not points_gate.in_cutover_window():
+        return {"skipped": True}
+    return points_gate.sweep_at_cutover(log=logger)

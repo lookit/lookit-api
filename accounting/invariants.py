@@ -4,6 +4,7 @@ Each check is a single aggregate query.
 """
 
 from dataclasses import dataclass, field
+from datetime import timedelta
 
 from django.conf import settings
 from django.db.models import (
@@ -18,6 +19,7 @@ from django.db.models import (
     Value,
 )
 from django.db.models.functions import Coalesce
+from django.utils import timezone
 
 from accounting.models import (
     UNLIMITED_REFUSED_GRANT_TYPES,
@@ -133,7 +135,11 @@ def studies_approved_without_spending_a_credit():
     """Studies approved since the cutover that hold no SPENT credit (invariant 10).
 
     Approval spends the study's credit, and nothing gives back a spent one, so this holds in
-    every state, archived included. A study last approved before the cutover is exempt.
+    every state, archived included.
+
+    A study last approved before the cutover is not checked here: it takes its credit in the
+    cutover sweep if it is active then, or else the next time it starts, so until then it can
+    rightly hold none. active_studies_missing_a_credit covers it while it is active.
     """
     last_approved = Subquery(
         StudyLog.objects.filter(study=OuterRef("pk"), action="approved")
@@ -148,6 +154,24 @@ def studies_approved_without_spending_a_credit():
         .filter(last_approved__gte=settings.ACCOUNTING_CHARGING_STARTS_AT)
         .exclude(Exists(spent))
     )
+
+
+def active_studies_missing_a_credit():
+    """Active studies that hold no live assignment once the cutover sweep has run
+    (invariant 10, decision 2026-12-21).
+
+    From the cutover every study needs a credit to run, however long ago it was submitted:
+    the sweep on the cutover's first night gives each active study one or pauses it, and
+    activation takes one for a study approved before the cutover. Before the end of that
+    first day, no study qualifies. Studies with no lab are counted too, though the sweep
+    leaves them alone, since nothing pays for them.
+    """
+    if timezone.now() < settings.ACCOUNTING_CHARGING_STARTS_AT + timedelta(days=1):
+        return Study.objects.none()
+    live = StudyCreditAssignment.objects.filter(
+        study=OuterRef("pk"), status__in=LIVE_STATUSES
+    )
+    return Study.objects.filter(state="active").exclude(Exists(live))
 
 
 def study_credit_checks():
@@ -185,6 +209,12 @@ def study_credit_checks():
             10,
             "study(ies) approved since the cutover with no spent credit assignment",
             studies_approved_without_spending_a_credit(),
+            "id",
+        ),
+        (
+            10,
+            "active study(ies) with no live credit assignment since the cutover sweep",
+            active_studies_missing_a_credit(),
             "id",
         ),
         (

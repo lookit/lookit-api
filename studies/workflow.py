@@ -114,6 +114,13 @@ transitions = [
             "check_if_built",
             "check_if_at_max_responses",
             "check_efp_runner_version",
+            # Approval spends the credit, so this takes one only for a study approved before
+            # the cutover (decisions 2026-12-21). Taking one mints the study's allowance,
+            # which the points check then counts.
+            # The writes run last, so a check above that refuses writes nothing, and the
+            # transition's savepoint undoes the credit if the points check refuses.
+            "check_and_take_study_credit",
+            "check_if_allowance_exhausted",
         ],
         "after": ["notify_administrators_of_activation"],
     },

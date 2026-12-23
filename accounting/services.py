@@ -604,14 +604,18 @@ def _insufficient_credits_message(
 ) -> str:
     """The refusal for a study the lab cannot admit (P13).
 
-    ``action`` is "submit", which the lab's researchers read, or "approve", for a study
-    that holds no credit when it is approved, which an admin reads.
+    ``action`` is "submit" or "start", which the lab's researchers read, or "approve", which
+    an admin reads. The last two are for a study that holds no credit by then, because it
+    was submitted or approved before the cutover.
     """
     lab = study.lab
     kind = _study_type_name(study)
     usable = lab_credit_balance(lab, at=at, study=study)
     approving = action == "approve"
-    needs = " it needs a study credit, and" if approving else ""
+    needs = {
+        "approve": " it needs a study credit, and",
+        "start": " it needs a study credit to start, and",
+    }.get(action, "")
     your = "the" if approving else "your"
     sentences = [
         f'Cannot {action} the study "{study.name}" ({study.id}):{needs} {your} lab\'s '
@@ -667,13 +671,13 @@ def _insufficient_credits_message(
     return " ".join(sentences)
 
 
-def _expired_reservation_message(study, lot: Lot) -> str:
-    """The refusal to approve a study whose reserved credit has expired since (P14)."""
+def _expired_reservation_message(study, lot: Lot, *, action: str) -> str:
+    """The refusal to spend a reserved credit that has expired since (P14)."""
     return (
-        f'Cannot approve the study "{study.name}" ({study.id}): the study credit '
+        f'Cannot {action} the study "{study.name}" ({study.id}): the study credit '
         f"reserved for it could be used until {format_day(last_day_before(lot.expires_at))} "
         "and has expired. Release it on its study credit assignment page on the admin "
-        "site, make sure the lab has another study credit, then approve the study again."
+        f"site, make sure the lab has another study credit, then {action} the study again."
     )
 
 
@@ -721,15 +725,20 @@ def holds_study_credit(study, *, spent: bool = False) -> bool:
 RELEASING_STATES = ("retracted", "archived")
 
 
-def _reserve(study, *, actor=None, action: str = "submit") -> StudyCreditAssignment:
+def _reserve(
+    study, *, actor=None, action: str = "submit", at=None
+) -> StudyCreditAssignment:
     """The gate itself, whether or not it is on yet (P13, P14).
 
-    ``action`` is "approve" when a study that holds no credit takes one as it is approved:
-    it names the action in the refusal and in the CONSUME row's memo.
+    ``action`` is "approve" or "start" when a study that holds no credit takes one as it is
+    approved or started: it names the action in the refusal and in the CONSUME row's memo.
+
+    ``at`` (default now) is the time to act as of: the lots usable then are the ones it
+    chooses from. Only the preview of the cutover sweep, which is rolled back, passes one.
     """
     with transaction.atomic():
         _lock_study(study)
-        now = timezone.now()
+        now = at or timezone.now()
         existing = _live_assignment(study, lock=True)
         if existing is not None:
             if not existing.lot.is_unlimited:
@@ -771,7 +780,9 @@ def _reserve(study, *, actor=None, action: str = "submit") -> StudyCreditAssignm
             actor=actor,
             study=study,
             memo=f"Reserved for study {study.uuid}"
-            + (" as it was approved" if action == "approve" else ""),
+            + {"approve": " as it was approved", "start": " as it started"}.get(
+                action, ""
+            ),
         )
         return StudyCreditAssignment.objects.create(
             study=study,
@@ -807,11 +818,13 @@ def check_and_reserve_study_credit(
     return _reserve(study, actor=actor)
 
 
-def _spend(study, *, actor=None) -> Lot | None:
+def _spend(study, *, actor=None, action: str = "approve", at=None) -> Lot | None:
     """Spend the study's live credit (P14, P15).
 
-    This doesn't check whether the gate is on: its callers must.
+    This doesn't check whether the gate is on: its callers must. ``action`` and ``at`` are
+    as in ``_reserve``: ``action`` names the action in the allowance's memo.
     """
+    verb = "starting" if action == "start" else "approving"
     with transaction.atomic():
         _lock_study(study)
         assignment = _live_assignment(study, lock=True)
@@ -819,7 +832,7 @@ def _spend(study, *, actor=None) -> Lot | None:
             return None
         if assignment.status == AssignmentStatus.SPENT:
             return assignment.allowance
-        now = timezone.now()
+        now = at or timezone.now()
         allowance = None
         if assignment.points_per_credit:
             credit_lot = assignment.lot
@@ -827,7 +840,7 @@ def _spend(study, *, actor=None) -> Lot | None:
                 # The allowance would inherit an expiry that has passed, leaving the study
                 # with no points to spend.
                 raise InsufficientStudyCredits(
-                    _expired_reservation_message(study, credit_lot)
+                    _expired_reservation_message(study, credit_lot, action=action)
                 )
             allowance = grant(
                 study.lab,
@@ -840,7 +853,7 @@ def _spend(study, *, actor=None) -> Lot | None:
                 study_scope=credit_lot.study_scope,
                 actor=actor,
                 notes=f"Allowance from study credit lot {credit_lot.uuid}",
-                memo=f"Minted by approving study {study.uuid}",
+                memo=f"Minted by {verb} study {study.uuid}",
             )
         assignment.status = AssignmentStatus.SPENT
         assignment.spent_at = now
@@ -849,19 +862,19 @@ def _spend(study, *, actor=None) -> Lot | None:
         return allowance
 
 
-def _take(study, *, actor=None, action: str) -> StudyCreditAssignment:
+def _take(study, *, actor=None, action: str, at=None) -> StudyCreditAssignment:
     """Make sure ``study`` holds a SPENT credit.
 
-    Reserves one first if the study holds none, in P13's order. ``action`` is as in
-    ``_reserve``. This doesn't check whether the gate is on: its callers must.
+    Reserves one first if the study holds none, in P13's order. ``action`` and ``at`` are
+    as in ``_reserve``. This doesn't check whether the gate is on: its callers must.
     """
     with transaction.atomic():
         _lock_study(study)
         assignment = _live_assignment(study, lock=True)
         if assignment is None:
-            assignment = _reserve(study, actor=actor, action=action)
+            assignment = _reserve(study, actor=actor, action=action, at=at)
         if assignment.status == AssignmentStatus.RESERVED:
-            _spend(study, actor=actor)
+            _spend(study, actor=actor, action=action, at=at)
             assignment.refresh_from_db()
         return assignment
 
@@ -885,6 +898,62 @@ def spend_study_credit(study, *, actor=None) -> Lot | None:
     if not credit_gate_is_on():
         return None
     return _take(study, actor=actor, action="approve").allowance
+
+
+def check_and_take_study_credit(study, *, actor=None) -> StudyCreditAssignment | None:
+    """Make sure ``study`` holds a spent study credit as it is activated (decisions
+    2026-12-21).
+
+    Approval spends a study's credit, so this is for the studies approved before the
+    cutover, which need a credit to run from then on. Such a study takes a credit in P13's
+    order and spends it at once, minting its allowance (P15), since it has been approved
+    already. Raises InsufficientStudyCredits if the lab has no credit that covers it.
+
+    A study whose credit is spent takes nothing more, however often it is paused and
+    started, even one admitted by unlimited credits that have since ended: the studies an
+    unlimited lot admitted keep running (P26). Only resubmission re-checks an unlimited
+    admission (P13). A RESERVED credit is spent: the study was approved while the gate was
+    off, because the cutover was postponed after it was submitted.
+
+    Runs in the activate transition's ``before`` phase, inside its savepoint, so a later
+    refusal (no points) undoes everything this wrote. Returns None before the gate turns on
+    at ACCOUNTING_CHARGING_STARTS_AT.
+    """
+    if not credit_gate_is_on():
+        return None
+    return _take(study, actor=actor, action="start")
+
+
+def take_study_credits(studies, *, actor=None, at=None) -> bool:
+    """Give each of ``studies`` a credit, all or none: the cutover sweep (2026-12-21).
+
+    For the active studies of one lab. Each study that holds no live assignment takes and
+    spends one, as ``check_and_take_study_credit`` does on activation. If any study cannot
+    get one, nothing is written and this returns False, so the lab chooses which of its
+    studies use the credits it has.
+
+    The studies that no active unlimited lot covers go first. Each study takes a finite
+    credit before an unlimited one (P13), so otherwise a study that an unlimited lot could
+    admit might use up the finite ANY credit that a study of the other type needed. With
+    that order, this succeeds whenever some way of giving every study a credit exists.
+
+    This doesn't check whether the gate is on, so that points_gate.plan_cutover can preview
+    the sweep before the cutover, rolling back what this writes. points_gate.sweep_at_cutover
+    checks. ``at`` (default now) is for that preview too: it gives the studies the credits
+    that will be usable at the cutover, which may not be the ones usable now.
+    """
+    now = at or timezone.now()
+    studies = sorted(
+        studies,
+        key=lambda s: unlimited_credit_lots(s.lab, at=now, study=s).exists(),
+    )
+    try:
+        with transaction.atomic():
+            for study in studies:
+                _take(study, actor=actor, action="start", at=at)
+    except InsufficientStudyCredits:
+        return False
+    return True
 
 
 def _release(

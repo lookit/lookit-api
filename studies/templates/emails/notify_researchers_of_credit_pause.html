@@ -1,0 +1,22 @@
+{% load web_extras %}
+<p>Dear Study Researchers,</p>
+<p>
+    Your study <strong>{{ study_name }}</strong> has been automatically paused
+    because your lab, {{ lab_name }}, does not have enough study credits for all of its
+    active studies. Each study now needs a study credit to run, so your lab's active
+    studies that did not have one have been paused, and none of your lab's credits have
+    been used.
+</p>
+<p>
+    You can choose which of your lab's studies to start again: starting a study uses one
+    of your lab's study credits, and your study will not need to be reviewed again. To get
+    more credits, please contact {{ support_contact }}. Your study will NOT be restarted
+    automatically.
+    <br />
+    Your study can be found <a href="{% absolute_url 'exp:study' pk=study_id %}">here</a>.
+</p>
+<p>
+    Best,
+    <br />
+    Lookit Bot
+</p>

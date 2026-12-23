@@ -34,6 +34,7 @@ from django.views.generic.base import View
 from django.views.generic.detail import SingleObjectMixin
 from django.views.generic.list import MultipleObjectMixin
 
+from accounting import points_gate
 from accounts.utils import hash_child_id, hash_id, hash_participant_id
 from exp.utils import (
     RESPONSE_PAGE_SIZE,
@@ -1302,9 +1303,10 @@ class StudyResponseSetResearcherFields(
                 return f"{label} must be a boolean value."
         return None
 
-    def _build_is_tallied_update_data(self, study, was_at_max):
+    def _build_is_tallied_update_data(self, study, was_at_max, now_tallied):
         """Return additional response data keys after saving an is_tallied change."""
         study.check_and_pause_if_at_max_responses(send_researcher_email=True)
+        paused_for_points = now_tallied and study.check_and_pause_if_out_of_points()
         study.refresh_from_db()
         extra = {}
         if was_at_max and not study.has_reached_max_responses:
@@ -1317,6 +1319,8 @@ class StudyResponseSetResearcherFields(
                 f"Your study has reached the response limit and has been automatically paused: "
                 f"{study.tallied_response_count}/{study.max_responses}"
             )
+        elif paused_for_points:
+            extra["message"] = points_gate.PAUSED_FOR_POINTS_MESSAGE
         extra["counts"] = (
             get_response_type_counts_external(study)
             if study.study_type.is_external
@@ -1403,7 +1407,11 @@ class StudyResponseSetResearcherFields(
             "success": f"Response {response_id} field {field_id} updated to {value}"
         }
         if field_id == "is_tallied":
-            response_data.update(self._build_is_tallied_update_data(study, was_at_max))
+            response_data.update(
+                self._build_is_tallied_update_data(
+                    study, was_at_max, response_obj.effective_is_tallied
+                )
+            )
         return JsonResponse(response_data, status=200)
 
 
@@ -1534,12 +1542,40 @@ class StudyResponsesConsentManager(
 
         return context
 
+    def _add_study_change_messages(self, study, was_at_max, was_active):
+        """Tell the user if saving consent rulings moved the study past its response limit,
+        in either direction, or paused it because its lab has no points.
+
+        ``was_at_max`` and ``was_active`` describe the study before the rulings were saved.
+        """
+        study.refresh_from_db()
+        is_now_at_max = (
+            study.max_responses is not None and study.has_reached_max_responses
+        )
+        if study.max_responses is not None:
+            if was_at_max and not is_now_at_max:
+                messages.info(
+                    self.request,
+                    f"Your study has dropped back below the response limit: "
+                    f"{study.tallied_response_count}/{study.max_responses}",
+                )
+            elif not was_at_max and is_now_at_max:
+                messages.warning(
+                    self.request,
+                    f"Your study has reached the response limit and has been automatically paused: "
+                    f"{study.tallied_response_count}/{study.max_responses}",
+                )
+        if was_active and study.state == "paused" and not is_now_at_max:
+            # Accepting consent tallied a response, and the lab had run out of points.
+            messages.warning(self.request, points_gate.PAUSED_FOR_POINTS_MESSAGE)
+
     def post(self, request, *args, **kwargs):
         """This is where consent rulings are submitted."""
         form_data = self.request.POST
         user = self.request.user
         study = self.get_object()
         was_at_max = study.max_responses is not None and study.has_reached_max_responses
+        was_active = study.state == "active"
         preview_only = not self.request.user.has_study_perms(
             StudyPermission.CODE_STUDY_CONSENT, study
         )
@@ -1569,21 +1605,7 @@ class StudyResponsesConsentManager(
                     action=response.most_recent_ruling, arbiter=user, comments=comment
                 )
 
-        if study.max_responses is not None:
-            study.refresh_from_db()
-            is_now_at_max = study.has_reached_max_responses
-            if was_at_max and not is_now_at_max:
-                messages.info(
-                    request,
-                    f"Your study has dropped back below the response limit: "
-                    f"{study.tallied_response_count}/{study.max_responses}",
-                )
-            elif not was_at_max and is_now_at_max:
-                messages.warning(
-                    request,
-                    f"Your study has reached the response limit and has been automatically paused: "
-                    f"{study.tallied_response_count}/{study.max_responses}",
-                )
+        self._add_study_change_messages(study, was_at_max, was_active)
 
         return HttpResponseRedirect(
             reverse(

@@ -245,6 +245,24 @@ class StudyCreditInvariantTestCase(StudyCreditAuditTestCase):
             StudyCreditAssignment.objects.filter(study=study).delete()
             self.assertEqual(self.violations(), {10: [study.pk]})
 
+    def test_invariant_10_an_active_study_with_no_credit_after_the_cutover_sweep(self):
+        """From the day after the cutover, when the sweep has run, every active study holds
+        a credit (decision 2026-12-21), whenever it was submitted."""
+        study = self.make_study(state="active")
+        self.assertEqual(self.violations(), {10: [study.pk]})
+        # On the cutover's first day the sweep may not have run yet.
+        with override_settings(
+            ACCOUNTING_CHARGING_STARTS_AT=timezone.now() - timedelta(hours=23)
+        ):
+            self.assertEqual(self.violations(), {})
+        with override_settings(ACCOUNTING_CHARGING_STARTS_AT=CUTOVER_TO_COME):
+            self.assertEqual(self.violations(), {})
+        services._take(study, action="start")
+        self.assertEqual(self.violations(), {})
+        # A paused study needs none: it takes one as it starts again.
+        self.make_study(state="paused")
+        self.assertEqual(self.violations(), {})
+
     def test_invariant_11_a_spent_credit_with_no_allowance(self):
         study = self.approved_study()
         assignment = StudyCreditAssignment.objects.get(study=study)
