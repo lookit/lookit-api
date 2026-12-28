@@ -39,9 +39,25 @@ def can_see_lab_researchers(user, lab) -> bool:
     )
 
 
+class LabNavTabsMixin:
+    """
+    Adds the permission flags that studies/_lab_nav_tabs.html needs to decide which of
+    a lab's pages to link to. For single-object views of a Lab.
+    """
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        user = self.request.user
+        lab = self.get_object()
+        context["can_edit_lab"] = can_edit_lab(user, lab)
+        context["can_see_lab_researchers"] = can_see_lab_researchers(user, lab)
+        return context
+
+
 class LabDetailView(
     ResearcherLoginRequiredMixin,
     UserPassesTestMixin,
+    LabNavTabsMixin,
     SingleObjectFetchProtocol[Lab],
     generic.DetailView,
 ):
@@ -192,6 +208,7 @@ class LabDetailView(
 class LabMembersView(
     ResearcherLoginRequiredMixin,
     UserPassesTestMixin,
+    LabNavTabsMixin,
     SingleObjectFetchProtocol[Lab],
     PaginatorMixin,
     generic.DetailView,
@@ -450,6 +467,7 @@ class LabMembersView(
 class LabUpdateView(
     ResearcherLoginRequiredMixin,
     UserPassesTestMixin,
+    LabNavTabsMixin,
     SingleObjectFetchProtocol[Lab],
     generic.UpdateView,
 ):

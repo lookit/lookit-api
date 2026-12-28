@@ -22,7 +22,8 @@
     {% url 'exp:lab-detail' pk=lab.id as url_lab_detail %}
     {% button_primary_classes as btn_primary_classes %}
     {% button_secondary_classes as btn_secondary_classes %}
-    {% page_title "Update Lab" %}
+    {% page_title lab.name %}
+    {% include "studies/_lab_nav_tabs.html" with active="edit" %}
     {% comment %}
         Shown when the lab has been approved to test, which locks its metadata for
         everyone except admins who can edit lab approval. The fields are also disabled
@@ -30,14 +31,14 @@
         than an error: deliberately alert-info, not warning/danger.
     {% endcomment %}
     {% if lab_is_locked %}
-        <div class="alert alert-info" role="alert">
+        <div class="alert alert-info mt-4" role="alert">
             <strong>This lab is approved to run studies on CHS!</strong> Approved labs
             can no longer be edited, so the details below are read-only. Please contact
             CHS staff at <a href="mailto:support@childrenhelpingscience.org">support@childrenhelpingscience.org</a>
             if you need to make changes.
         </div>
     {% endif %}
-    <form action="" enctype="multipart/form-data" method="post">
+    <form action="" class="mt-4" enctype="multipart/form-data" method="post">
         {% csrf_token %}
         {% bootstrap_form form %}
         {% form_buttons %}
