@@ -19,7 +19,9 @@
     </nav>
 {% endblock breadcrumb %}
 {% block content %}
-    <form method="get" class="search-bar my-5">
+    {% page_title lab.name %}
+    {% include "studies/_lab_nav_tabs.html" with active="members" %}
+    <form method="get" class="search-bar my-4">
         <input id="search-researchers"
                class="form-control"
                name="match"

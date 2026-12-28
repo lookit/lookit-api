@@ -44,7 +44,7 @@ class StudyAdmin(GuardedModelAdmin):
 
 @admin.register(Lab)
 class LabAdmin(GrantLotsToLabsMixin, GuardedModelAdmin):
-    actions = ["grant_lots"]
+    actions = ["grant_lots", "grant_unlimited_credits", "grant_membership"]
     list_display = ("uuid", "name", "institution", "principal_investigator_name")
     search_fields = ["name", "institution", "principal_investigator_name"]
     raw_id_fields = ("guest_group", "readonly_group", "member_group", "admin_group")

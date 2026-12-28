@@ -576,6 +576,13 @@ def _apply_match_filter(queryset, match):
     return queryset
 
 
+def _apply_lab_filter(queryset, lab_name):
+    """Filter queryset to studies whose lab name contains the given text."""
+    if lab_name:
+        queryset = queryset.filter(lab__name__icontains=lab_name)
+    return queryset
+
+
 def _apply_submission_history_filter(queryset, submission_history):
     """Filter submitted studies by their approval/rejection history."""
     ever_approved = Exists(
@@ -610,10 +617,6 @@ def _apply_superuser_filters(queryset, state, query_dict):
     study_type_filter = "".join(query_dict.get("study_type", []))
     if study_type_filter:
         queryset = queryset.filter(study_type_id=study_type_filter)
-
-    lab_filter = "".join(query_dict.get("lab", []))
-    if lab_filter:
-        queryset = queryset.filter(lab__name__icontains=lab_filter)
 
     public_filter = "".join(query_dict.get("public", []))
     if public_filter in ("true", "false"):
@@ -661,6 +664,7 @@ def get_study_list_qs(user, query_dict):
     queryset = _build_study_list_base_qs(user)
     queryset = _apply_state_filter(queryset, user, state)
     queryset = _apply_match_filter(queryset, query_dict.get("match"))
+    queryset = _apply_lab_filter(queryset, "".join(query_dict.get("lab", [])))
     if user.is_superuser:
         queryset = _apply_superuser_filters(queryset, state, query_dict)
     queryset = _apply_sort(queryset, "".join(query_dict.get("sort", [])))

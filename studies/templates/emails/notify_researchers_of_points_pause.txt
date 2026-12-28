@@ -1,0 +1,11 @@
+{% load web_extras %}
+Dear Study Researchers,
+
+Your study {{ study_name }} has been automatically paused because your lab, {{ lab_name }}, has no points. Each response to a study now uses points from your lab's balance, so your lab's active studies have been paused.
+
+To collect more data, please contact {{ support_contact }} to add points. Then you can choose which of your lab's studies to start again. Your study will NOT be restarted automatically when points are added.
+
+Your study can be found here: {% absolute_url 'exp:study' study_id %}
+
+Best,
+Lookit Bot

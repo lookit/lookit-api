@@ -139,3 +139,9 @@ GOOGLE_TAG_MANAGER_ID=
 # a UTC offset. Can be set to an earlier date to try settlement out in a staging or local
 # environment. Don't move it once responses have settled in production.
 # ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT=2027-01-01
+
+# The accounting cutover: responses created before it are never charged, and the study-credit
+# submission gate turns itself on at it, so from then on every study submitted needs a study
+# credit. Defaults to ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT, and must not be earlier than it
+# (system check accounting.E001). Same format.
+# ACCOUNTING_CHARGING_STARTS_AT=2027-01-01

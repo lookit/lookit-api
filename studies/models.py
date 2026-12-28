@@ -14,7 +14,7 @@ from django.contrib.auth.models import Group, Permission
 from django.contrib.postgres.fields import ArrayField
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
-from django.db import models
+from django.db import models, transaction
 from django.db.models.signals import post_save, pre_delete, pre_save
 from django.dispatch import receiver
 from django.shortcuts import reverse
@@ -25,7 +25,7 @@ from guardian.models import GroupObjectPermissionBase, UserObjectPermissionBase
 from guardian.shortcuts import get_users_with_perms
 from kombu.utils import cached_property
 from model_utils import Choices
-from transitions import Machine
+from transitions import Event, Machine
 
 from accounts.models import Child, DemographicData, User
 from attachment_helpers import get_url
@@ -423,6 +423,38 @@ def default_exit_url():
     return get_absolute_url(reverse("web:studies-history"))
 
 
+class AtomicEvent(Event):
+    """A study transition that is written whole or not at all.
+
+    transitions runs an event's ``before`` hooks, the state change, the ``after`` hooks and
+    Study._finalize_state_change one after another, with nothing to undo the earlier ones
+    when a later one raises. Running them all in one savepoint means a failure anywhere
+    rolls back everything the transition wrote, including the study credit that a
+    ``before`` hook reserved for a submission or spent for an approval. That holds even
+    though ChangeStudyStatusView catches the error and the request still commits
+    (ATOMIC_REQUESTS). Callbacks registered with transaction.on_commit inside the savepoint
+    are discarded with it, so a failed retraction releases no credit.
+
+    Every event the machine creates uses this class, the automatic ``to_<state>`` ones
+    included.
+    """
+
+    def trigger(self, model, *args, **kwargs):
+        state_before = getattr(model, self.machine.model_attribute)
+        try:
+            with transaction.atomic():
+                return super().trigger(model, *args, **kwargs)
+        except BaseException:
+            # Put the in-memory state back too, so a caller that catches the error and then
+            # saves the study does not write a state the transition never reached.
+            setattr(model, self.machine.model_attribute, state_before)
+            raise
+
+
+class StudyMachine(Machine):
+    event_cls = AtomicEvent
+
+
 class Study(models.Model):
     MONITORING_FIELDS = [
         "structure",
@@ -582,7 +614,7 @@ class Study(models.Model):
 
     def __init__(self, *args, **kwargs):
         super(Study, self).__init__(*args, **kwargs)
-        self.machine = Machine(
+        self.machine = StudyMachine(
             self,
             states=workflow.states,
             transitions=workflow.transitions,
@@ -768,6 +800,18 @@ class Study(models.Model):
                     request,
                     f'Study "{self.name}" has reached the response limit ({self.tallied_response_count}/{self.max_responses}).',
                 )
+
+    def check_and_pause_if_out_of_points(self) -> bool:
+        """After one of this study's responses becomes tallied: if the lab has run out of
+        points, pause the lab's active studies, as the cutover sweep does, and email their
+        researchers. Does nothing before the accounting cutover. Never raises.
+
+        Returns whether this study was paused.
+        """
+        from accounting import points_gate
+
+        result = points_gate.pause_lab_if_out_of_points(self)
+        return bool(result) and self.id in result["study_ids"]
 
     @property
     def consent_videos(self):
@@ -1001,6 +1045,22 @@ class Study(models.Model):
                 f'Cannot activate the study "{self.name}" ({self.id}) because it has reached its maximum number of responses. Be sure to handle all pending consents and review existing responses, as this may open up slots. Then increase the response limit in the Study Ad if necessary, and try starting the study again.'
             )
 
+    def check_if_allowance_exhausted(self, ev):
+        """From the accounting cutover, refuse to activate a study with no points to spend.
+
+        A thin wrapper: accounting.points_gate decides. This is the interim check, on the
+        points spendable now; Stage 8's quota replaces it (P18).
+
+        :param ev: The event object
+        :type ev: transitions.core.EventData
+        :raise: RuntimeError
+        """
+        from accounting import points_gate
+
+        refusal = points_gate.activation_refusal(self)
+        if refusal:
+            raise RuntimeError(refusal)
+
     def get_efp_runner_version_error(self):
         """Check whether this study's pinned experiment runner version is still usable.
 
@@ -1031,6 +1091,82 @@ class Study(models.Model):
         return efp_runner_version_error(
             player_repo_url, metadata.get("last_known_player_sha")
         )
+
+    def check_and_reserve_study_credit(self, ev):
+        """Reserve the study credit that admits this study for review (P13, P14).
+
+        Runs inline in the ``before`` phase of submit and resubmit, so a lab without a
+        usable credit gets InsufficientStudyCredits, a RuntimeError like the other check_*
+        hooks raise: the transition stops and the researcher sees the message. Reserving is
+        idempotent, so a resubmission reuses the study's credit. Does nothing before the
+        gate turns on at ACCOUNTING_CHARGING_STARTS_AT.
+        """
+        from accounting import services
+
+        services.check_and_reserve_study_credit(self, actor=ev.kwargs.get("user"))
+
+    def check_and_take_study_credit(self, ev):
+        """Make sure the study holds a spent credit as it starts (decisions 2026-12-21).
+
+        Approval spends a study's credit, so this is for the studies approved before the
+        cutover, which need one to run from then on: the first start after it takes a credit
+        and spends it at once. Any other study takes nothing here. A lab without a usable
+        credit gets InsufficientStudyCredits, a RuntimeError, so the study stays where it
+        is and the researcher sees the message. Runs inside the transition's savepoint, so
+        a later refusal undoes the credit. Does nothing before the gate turns on.
+        """
+        from accounting import services
+
+        services.check_and_take_study_credit(self, actor=ev.kwargs.get("user"))
+
+    def spend_study_credit(self, ev):
+        """Spend the study's credit as part of its approval (P14, P15).
+
+        Runs inline in the ``before`` phase of approve, inside the transition's savepoint,
+        so a study is never approved without spending a credit. A study submitted before
+        the cutover holds none yet, and takes one now. If the lab has no usable credit,
+        this raises InsufficientStudyCredits, a RuntimeError: the study stays submitted and
+        the admin sees the message. Does nothing before the gate turns on.
+        """
+        from accounting import services
+
+        services.spend_study_credit(self, actor=ev.kwargs.get("user"))
+
+    def release_study_credit_if_unapproved(self, ev):
+        """Give back the study's credit once its retraction or deletion commits (P14).
+
+        Releases only a credit that is still reserved: one spent by an approval stays
+        spent, which is why deleting an approved study gives nothing back.
+        """
+        from accounting import services
+
+        actor = ev.kwargs.get("user")
+        transaction.on_commit(
+            lambda: services.release_study_credit_if_unapproved(self, actor=actor),
+            robust=True,
+        )
+
+    def require_study_credit(self, ev):
+        """Refuse to save a study as submitted without a study credit, or as approved or
+        active without a spent one (P13, P14).
+
+        The submit, resubmit, approve and activate hooks reserve and spend the credit; this
+        catches any other way into those states, such as the machine's automatic
+        to_submitted() or to_active(), or a transition added later without the hook. It
+        runs inside the
+        transition's savepoint, so raising undoes the transition.
+        """
+        from accounting import services
+
+        spent = ev.transition.dest != "submitted"
+        if services.credit_gate_is_on() and not services.holds_study_credit(
+            self, spent=spent
+        ):
+            raise RuntimeError(
+                f'Cannot {ev.event.name} the study "{self.name}" ({self.id}): it holds no '
+                f"{'spent ' if spent else ''}study credit. Please contact "
+                f"{services.SUPPORT_CONTACT}."
+            )
 
     def check_efp_runner_version(self, ev):
         """Refuse to change state if the experiment runner version is deprecated.
@@ -1073,9 +1209,8 @@ class Study(models.Model):
 
     def notify_administrators_of_pause(self, ev):
         user = ev.kwargs.get("user")
-        caller_name = (
-            user.get_short_name() if user else "System (max responses reached)"
-        )
+        system_reason = ev.kwargs.get("system_reason", "max responses reached")
+        caller_name = user.get_short_name() if user else f"System ({system_reason})"
         context = {
             "lab_name": self.lab.name,
             "study_name": self.name,
@@ -1118,6 +1253,43 @@ class Study(models.Model):
             **context,
         )
 
+    def _notify_researchers_of_accounting_pause(self, template, subject):
+        from accounting.services import SUPPORT_CONTACT
+
+        context = {
+            "study_name": self.name,
+            "study_id": self.pk,
+            "study_uuid": str(self.uuid),
+            "lab_name": self.lab.name,
+            "support_contact": SUPPORT_CONTACT,
+        }
+        send_mail.delay(
+            template,
+            f"{self.name}: {subject}",
+            settings.EMAIL_FROM_ADDRESS,
+            bcc=list(
+                self.users_with_study_perms(
+                    StudyPermission.CHANGE_STUDY_STATUS
+                ).values_list("username", flat=True)
+            ),
+            **context,
+        )
+
+    def notify_researchers_of_points_pause(self):
+        """Tell researchers the study was paused because the lab has no points."""
+        self._notify_researchers_of_accounting_pause(
+            "notify_researchers_of_points_pause",
+            "Study paused - your lab has no points",
+        )
+
+    def notify_researchers_of_credit_pause(self):
+        """Tell researchers the accounting cutover paused the study because the lab's study
+        credits cannot cover all its active studies."""
+        self._notify_researchers_of_accounting_pause(
+            "notify_researchers_of_credit_pause",
+            "Study paused - your lab needs study credits",
+        )
+
     def notify_administrators_of_deactivation(self, ev):
         context = {
             "lab_name": self.lab.name,
@@ -1153,6 +1325,8 @@ class Study(models.Model):
 
     # Runs for every transition to save state and log action
     def _finalize_state_change(self, ev):
+        if ev.transition.dest in ("submitted", "approved", "active"):
+            ev.model.require_study_credit(ev)
         ev.model.status_change_date = dutimezone.now()
         ev.model.save()
         self._log_action(ev)
@@ -2079,6 +2253,8 @@ def update_is_tallied_on_response_save(sender, instance, update_fields, **kwargs
             return
         instance.is_tallied = new_value
         instance.study.check_and_pause_if_at_max_responses(send_researcher_email=True)
+        if instance.effective_is_tallied:
+            instance.study.check_and_pause_if_out_of_points()
 
 
 @receiver(post_save, sender=ConsentRuling)
@@ -2112,3 +2288,5 @@ def update_is_tallied_on_consent_ruling_save(sender, instance, **kwargs):
     response.is_tallied = new_value
     if old_value != new_value:
         response.study.check_and_pause_if_at_max_responses(send_researcher_email=True)
+        if response.effective_is_tallied:
+            response.study.check_and_pause_if_out_of_points()

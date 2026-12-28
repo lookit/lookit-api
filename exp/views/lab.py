@@ -7,11 +7,12 @@ from django.contrib.auth.models import Group
 from django.db.models import Q
 from django.http import HttpResponseRedirect
 from django.shortcuts import get_object_or_404, reverse
+from django.utils import timezone
 from django.views import generic
 from django.views.generic.detail import SingleObjectMixin
 
 from accounting import services as accounting
-from accounting.models import Unit
+from accounting.models import Lot, StudyScope, Unit
 from accounts.models import User
 from exp.mixins.paginator_mixin import PaginatorMixin
 from exp.views.mixins import ResearcherLoginRequiredMixin, SingleObjectFetchProtocol
@@ -19,12 +20,44 @@ from project import settings
 from studies.forms import LabApprovalForm, LabForm
 from studies.helpers import send_mail
 from studies.models import Lab, Study
-from studies.permissions import LabPermission, SiteAdminGroup
+from studies.permissions import LabPermission, SiteAdminGroup, StudyPermission
+
+
+def can_edit_lab(user, lab) -> bool:
+    """Whether ``user`` has permission to edit the lab's details."""
+    return user.has_perm(
+        LabPermission.EDIT_LAB_METADATA.codename, lab
+    ) or user.has_perm(LabPermission.EDIT_LAB_METADATA.prefixed_codename)
+
+
+def can_see_lab_researchers(user, lab) -> bool:
+    """Whether ``user`` can see the lab's members: they are one, or have permission."""
+    return (
+        lab in user.labs.all()
+        or user.has_perm(LabPermission.READ_LAB_RESEARCHERS.codename, lab)
+        or user.has_perm(LabPermission.READ_LAB_RESEARCHERS.prefixed_codename)
+    )
+
+
+class LabNavTabsMixin:
+    """
+    Adds the permission flags that studies/_lab_nav_tabs.html needs to decide which of
+    a lab's pages to link to. For single-object views of a Lab.
+    """
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        user = self.request.user
+        lab = self.get_object()
+        context["can_edit_lab"] = can_edit_lab(user, lab)
+        context["can_see_lab_researchers"] = can_see_lab_researchers(user, lab)
+        return context
 
 
 class LabDetailView(
     ResearcherLoginRequiredMixin,
     UserPassesTestMixin,
+    LabNavTabsMixin,
     SingleObjectFetchProtocol[Lab],
     generic.DetailView,
 ):
@@ -64,57 +97,118 @@ class LabDetailView(
         context["requested_this_lab"] = user.requested_labs.filter(
             pk=self.object.pk
         ).exists()
-        context["can_edit_lab"] = user.has_perm(
-            LabPermission.EDIT_LAB_METADATA.codename, self.object
-        ) or user.has_perm(LabPermission.EDIT_LAB_METADATA.prefixed_codename)
-        context["can_see_lab_researchers"] = (
-            context["in_this_lab"]
-            or user.has_perm(LabPermission.READ_LAB_RESEARCHERS.codename, lab)
-            or user.has_perm(LabPermission.READ_LAB_RESEARCHERS.prefixed_codename)
-        )
         context["custom_url"] = self.request.build_absolute_uri(
             reverse("web:lab-studies-list", args=[lab.slug])
         )
-        context["lab_stats"] = lab.get_response_stats()
-        if user.is_superuser:
-            context["ledger_balances"] = self.get_ledger_balances(lab)
+        context["can_see_usage"] = context["in_this_lab"] or user.is_superuser
+        if context["can_see_usage"]:
+            now = timezone.now()
+            license_lot = accounting.current_license_lot(lab, at=now)
+            context["license_description"] = (
+                accounting.describe_license(license_lot) if license_lot else None
+            )
+            context["support_contact"] = accounting.SUPPORT_CONTACT
+            context["ledger_balances"] = self.get_ledger_balances(lab, at=now)
+            context["lab_stats"] = lab.get_response_stats()
         return context
 
-    def get_ledger_balances(self, lab):
-        """The lab's point and study-credit balances, for superusers only.
+    def get_ledger_balances(self, lab, *, at):
+        """The lab's point and study-credit balances, for its members and superusers.
 
         Points are split into the lab's unassigned points and each study's allowance,
         since a study can only spend its own (accounting spec D10). Study credits are
         grouped by how many points each credit gives a study when it is approved.
+
+        Unassigned points and study credits are also grouped by the types of study they
+        can be used for, since a lab can hold some that a given study can't use. Each group
+        has the ``scope_suffix`` that says so, which is empty if there is no limit.
+
+        Not every lab member can see every study in the lab. Points on studies this user
+        can't open are added up in ``points_other_studies`` (None if there are no such
+        studies), and scheduled lots for them have ``can_see_study`` False, so that the
+        page doesn't name them.
+
+        Balances are as of ``at``: a lot granted for a later date, such as a later month of
+        a fee waiver (P26), is listed as scheduled and is not in any total until then.
+
+        An unlimited credit lot is never shown as a number (P26): its balance is minus
+        the studies it holds. It is left out of the per-points rows and the total, which
+        count finite credits, and each active one gets its own "Unlimited" row.
         """
-        credits_by_points = {}
-        for lot in accounting.lot_balances(lab, Unit.STUDY_CREDIT):
+        user = self.request.user
+
+        def can_see(study):
+            return user.has_study_perms(StudyPermission.READ_STUDY_DETAILS, study)
+
+        scope_order = StudyScope.values
+
+        credit_counts = {}
+        for lot in accounting.lot_balances(lab, Unit.STUDY_CREDIT, at=at):
+            if lot.is_unlimited:
+                continue
             # The credit deficit lot has no points_per_credit; it only affects the total.
             if lot.points_per_credit is not None and lot.balance:
-                credits_by_points[lot.points_per_credit] = (
-                    credits_by_points.get(lot.points_per_credit, 0) + lot.balance
-                )
-        unassigned = 0
+                key = (-lot.points_per_credit, scope_order.index(lot.study_scope))
+                credit_counts[key] = credit_counts.get(key, 0) + lot.balance
+        unassigned = {}
         by_study = {}
-        for lot in accounting.lot_balances(lab, Unit.POINT).select_related("study"):
+        for lot in accounting.lot_balances(lab, Unit.POINT, at=at).select_related(
+            "study"
+        ):
             if lot.study is None:
-                unassigned += lot.balance
+                key = scope_order.index(lot.study_scope)
+                unassigned[key] = unassigned.get(key, 0) + lot.balance
             else:
                 by_study[lot.study] = by_study.get(lot.study, 0) + lot.balance
+        visible = {study for study in by_study if can_see(study)}
+        hidden = [
+            balance for study, balance in by_study.items() if study not in visible
+        ]
         return {
-            "study_credits": accounting.lab_balance(lab, Unit.STUDY_CREDIT),
-            "study_credits_by_points": sorted(credits_by_points.items(), reverse=True),
-            "points_total": accounting.lab_balance(lab, Unit.POINT),
-            "points_unassigned": unassigned,
+            "study_credits": accounting.lab_balance(lab, Unit.STUDY_CREDIT, at=at),
+            "study_credits_by_points": [
+                (-points, accounting.scope_suffix(scope_order[scope]), count)
+                for (points, scope), count in sorted(credit_counts.items())
+            ],
+            "study_credits_unlimited": [
+                accounting.describe_unlimited_lot(lot)
+                for lot in accounting.unlimited_credit_lots(lab, at=at)
+            ],
+            "points_total": accounting.lab_balance(lab, Unit.POINT, at=at),
+            "points_unassigned": [
+                (accounting.scope_suffix(scope_order[scope]), balance)
+                for scope, balance in sorted(unassigned.items())
+                if balance
+            ]
+            or [("", 0)],
             "points_by_study": sorted(
-                by_study.items(), key=lambda item: item[0].name.lower()
+                ((study, by_study[study]) for study in visible),
+                key=lambda item: item[0].name.lower(),
             ),
+            "points_other_studies": sum(hidden) if hidden else None,
+            # Nothing can be spent from a lot before its granted_at, so what it holds
+            # now is what it will hold when it becomes available.
+            "scheduled": [
+                {
+                    "lot": lot,
+                    "unlimited": (
+                        accounting.describe_unlimited_lot(lot)
+                        if lot.is_unlimited
+                        else None
+                    ),
+                    "can_see_study": lot.study is not None and can_see(lot.study),
+                }
+                for lot in Lot.objects.filter(lab=lab, granted_at__gt=at)
+                .select_related("study")
+                .order_by("granted_at", "unit", "id")
+            ],
         }
 
 
 class LabMembersView(
     ResearcherLoginRequiredMixin,
     UserPassesTestMixin,
+    LabNavTabsMixin,
     SingleObjectFetchProtocol[Lab],
     PaginatorMixin,
     generic.DetailView,
@@ -140,11 +234,7 @@ class LabMembersView(
                 LabPermission.MANAGE_LAB_RESEARCHERS.codename, lab
             ) or user.has_perm(LabPermission.MANAGE_LAB_RESEARCHERS.prefixed_codename)
         else:
-            return (
-                lab in user.labs.all()
-                or user.has_perm(LabPermission.READ_LAB_RESEARCHERS.codename, lab)
-                or user.has_perm(LabPermission.READ_LAB_RESEARCHERS.prefixed_codename)
-            )
+            return can_see_lab_researchers(user, lab)
 
     test_func = user_can_view_lab_members
 
@@ -377,6 +467,7 @@ class LabMembersView(
 class LabUpdateView(
     ResearcherLoginRequiredMixin,
     UserPassesTestMixin,
+    LabNavTabsMixin,
     SingleObjectFetchProtocol[Lab],
     generic.UpdateView,
 ):
@@ -435,13 +526,8 @@ class LabUpdateView(
         return super().post(request, *args, **kwargs)
 
     def user_can_edit_lab(self):
-        lab = self.get_object()
-        return self.request.user.is_researcher and (
-            self.request.user.has_perm(LabPermission.EDIT_LAB_METADATA.codename, lab)
-            or self.request.user.has_perm(
-                LabPermission.EDIT_LAB_METADATA.prefixed_codename
-            )
-        )
+        user = self.request.user
+        return user.is_researcher and can_edit_lab(user, self.get_object())
 
     test_func = user_can_edit_lab
 

@@ -5,6 +5,8 @@ hook requires every other module under tests/ to be named test_*.py.
 """
 
 import uuid
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from django.db import connection, transaction
 from django.utils import timezone
@@ -14,6 +16,13 @@ from accounting import services
 from accounting.models import EntryType, GrantType, Lot
 from accounts.models import User
 from studies.models import Lab, Study, StudyType
+
+# The study-credit gate turns itself on at ACCOUNTING_CHARGING_STARTS_AT, so whether it applies
+# in a test depends on today's date and the environment. Tests set it instead: the gate's own
+# tests turn it on with a cutover long past, and tests that submit studies for other reasons
+# turn it off with one still to come.
+CUTOVER_LONG_AGO = datetime(2020, 1, 1, tzinfo=ZoneInfo("America/New_York"))
+CUTOVER_TO_COME = datetime(2100, 1, 1, tzinfo=ZoneInfo("America/New_York"))
 
 
 def make_lab(**kwargs):

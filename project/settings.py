@@ -534,6 +534,8 @@ CELERY_TASK_ROUTES = {
     "studies.tasks.delete_video_from_cloud": {"queue": "cleanup"},
     "studies.tasks.cleanup*": {"queue": "cleanup"},
     "studies.tasks.settle_due_responses": {"queue": "cleanup"},
+    "accounting.tasks.expire_lots": {"queue": "cleanup"},
+    "accounting.tasks.sweep_studies_at_cutover": {"queue": "cleanup"},
     "studies.helpers.send_mail": {"queue": "email"},
     "studies.tasks.send_announcement_emails": {"queue": "email"},
 }
@@ -590,4 +592,32 @@ ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT = datetime.fromisoformat(
 if ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT.tzinfo is None:
     ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT = (
         ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT.replace(tzinfo=ZoneInfo(TIME_ZONE))
+    )
+
+# The time zone in which accounting dates become times: a lot granted "on" a date is granted at
+# midnight at the start of that date here, and one that runs "until" a date expires at midnight
+# at the end of it (accounting spec P24, P26).
+ACCOUNTING_TIMEZONE = "America/New_York"
+
+# The accounting cutover (accounting spec P10): ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT unless set,
+# in ISO format (TIME_ZONE unless it has a UTC offset), and never earlier than it (system check
+# accounting.E001). Responses created before it are never charged. The study-credit gate (P13,
+# P14) and the points check on activation turn themselves on at this moment too: from then on, a
+# study can be submitted only if its lab has a study credit that covers it, approval spends the
+# credit, and a study can be started only if its lab has points. A study submitted or approved
+# before the cutover takes and spends a credit when it is next approved or started. The nightly
+# accounting.tasks.sweep_studies_at_cutover runs on the cutover's first night: lab by lab, it
+# gives every active study a credit, or, if the lab's credits cannot cover them all, pauses them
+# (decision 2026-12-21); then it pauses the active studies of labs with no points. check_ledger
+# and audit_study_credits expect every study last submitted or approved at or after the cutover,
+# and from its second day every active study, to hold a credit (invariant 10). To postpone all of
+# this, move this date later before it passes.
+ACCOUNTING_CHARGING_STARTS_AT = (
+    datetime.fromisoformat(os.environ["ACCOUNTING_CHARGING_STARTS_AT"])
+    if os.environ.get("ACCOUNTING_CHARGING_STARTS_AT")
+    else ACCOUNTING_TALLY_SETTLEMENT_STARTS_AT
+)
+if ACCOUNTING_CHARGING_STARTS_AT.tzinfo is None:
+    ACCOUNTING_CHARGING_STARTS_AT = ACCOUNTING_CHARGING_STARTS_AT.replace(
+        tzinfo=ZoneInfo(TIME_ZONE)
     )

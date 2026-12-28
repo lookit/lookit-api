@@ -1,0 +1,19 @@
+{% load web_extras %}
+<p>Dear Study Researchers,</p>
+<p>
+    Your study <strong>{{ study_name }}</strong> has been automatically paused
+    because your lab, {{ lab_name }}, has no points. Each response to a study now uses
+    points from your lab's balance, so your lab's active studies have been paused.
+</p>
+<p>
+    To collect more data, please contact {{ support_contact }} to add points. Then you can
+    choose which of your lab's studies to start again. Your study will NOT be restarted
+    automatically when points are added.
+    <br />
+    Your study can be found <a href="{% absolute_url 'exp:study' pk=study_id %}">here</a>.
+</p>
+<p>
+    Best,
+    <br />
+    Lookit Bot
+</p>

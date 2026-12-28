@@ -9,7 +9,14 @@ from django.utils import timezone
 
 from accounting import services
 from accounting.invariants import check_invariants
-from accounting.models import EntryType, GrantType, LedgerEntry, Lot, Unit
+from accounting.models import (
+    EntryType,
+    GrantType,
+    LedgerEntry,
+    Lot,
+    StudyCreditAssignment,
+    Unit,
+)
 from accounting.tests import make_deficit, make_lab, make_study
 from studies.models import Lab
 
@@ -122,9 +129,22 @@ class ResetLedgerTestCase(TestCase):
 
     def test_wipes_everything_with_confirm_flag(self):
         out = run("reset_ledger", confirm=self.db_name)
-        self.assertIn("2 lot(s) and 2 ledger row(s)", out)
+        self.assertIn("2 lot(s), 2 ledger row(s) and 0 study credit assignment(s)", out)
         self.assertFalse(Lot.objects.exists())
         self.assertFalse(LedgerEntry.objects.exists())
+
+    def test_wipes_study_credit_assignments(self):
+        lab = make_lab()
+        services.grant(
+            lab, 1, Unit.STUDY_CREDIT, GrantType.COMPLIMENTARY, points_per_credit=200
+        )
+        services._reserve(make_study(lab))
+        with connection.cursor() as cursor:
+            cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
+        out = run("reset_ledger", confirm=self.db_name)
+        self.assertIn("1 study credit assignment(s)", out)
+        self.assertFalse(StudyCreditAssignment.objects.exists())
+        self.assertFalse(Lot.objects.exists())
 
     def test_prompts_for_database_name(self):
         with mock.patch("builtins.input", return_value=self.db_name):
