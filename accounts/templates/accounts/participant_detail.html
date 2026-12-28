@@ -18,13 +18,15 @@
 {% endblock breadcrumb %}
 {% block content %}
     {% if user.nickname %}
-        {% set_variable user.identicon_html|add:" "|add:user.nickname as title_text %}
+        {# The title is marked safe for the identicon's HTML, so escape the nickname first. #}
+        {% set_variable user.nickname|escape as nickname_escaped %}
+        {% set_variable user.identicon_html|add:" "|add:nickname_escaped as title_text %}
     {% else %}
         {% trans "Participant ID" as trans_ppt_id %}
         {% set_variable user.id|stringformat:"d" as user_id_str %}
         {% set_variable user.identicon_html|add:" "|add:trans_ppt_id|add:" "|add:user_id_str as title_text %}
     {% endif %}
-    {% page_title title_text %}
+    {% page_title title_text|safe %}
     <div>Last Active: {{ user.last_login|date:"n/d/Y"|default:"N/A" }}</div>
     <div>Participant global ID: {{ user.uuid }}</div>
     <div class="row mb-3 mt-4">

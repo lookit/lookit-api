@@ -1924,6 +1924,20 @@ class ParticipantViewsTestCase(TestCase):
             "Study admin cannot see participant detail view: " + url,
         )
 
+    def test_participant_detail_escapes_nickname_in_title(self):
+        self.participant.nickname = "<script>alert(1)</script>"
+        self.participant.save()
+        self.client.force_login(self.study_admin)
+        page = self.client.get(
+            reverse("exp:participant-detail", kwargs={"pk": self.participant.pk})
+        )
+        self.assertNotContains(page, self.participant.nickname)
+        # The identicon next to the nickname is still an image
+        self.assertContains(
+            page,
+            f"{self.participant.identicon_html} &lt;script&gt;alert(1)&lt;/script&gt;</h1>",
+        )
+
         content = page.content.decode("utf-8")
         self.assertIn(
             "Actual participant",
