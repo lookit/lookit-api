@@ -25,22 +25,22 @@ SETTLEMENT_PERIODIC_TASK = {
 
 
 def create_scheduled_job(apps, schema_editor):
-    CrontabSchedule = apps.get_model("django_celery_beat", "CrontabSchedule")
-    PeriodicTask = apps.get_model("django_celery_beat", "PeriodicTask")
-    one_am_crontab_schedule, _ = CrontabSchedule.objects.get_or_create(
+    crontab_schedule_model = apps.get_model("django_celery_beat", "CrontabSchedule")
+    periodic_task_model = apps.get_model("django_celery_beat", "PeriodicTask")
+    one_am_crontab_schedule, _ = crontab_schedule_model.objects.get_or_create(
         **ONE_AM_CRONTAB_SCHEDULE
     )
-    PeriodicTask.objects.get_or_create(
-        **SETTLEMENT_PERIODIC_TASK, defaults=dict(crontab=one_am_crontab_schedule)
+    periodic_task_model.objects.get_or_create(
+        **SETTLEMENT_PERIODIC_TASK, defaults={"crontab": one_am_crontab_schedule}
     )
 
 
 def remove_scheduled_job(apps, schema_editor):
-    CrontabSchedule = apps.get_model("django_celery_beat", "CrontabSchedule")
-    PeriodicTask = apps.get_model("django_celery_beat", "PeriodicTask")
-    PeriodicTask.objects.filter(**SETTLEMENT_PERIODIC_TASK).delete()
+    crontab_schedule_model = apps.get_model("django_celery_beat", "CrontabSchedule")
+    periodic_task_model = apps.get_model("django_celery_beat", "PeriodicTask")
+    periodic_task_model.objects.filter(**SETTLEMENT_PERIODIC_TASK).delete()
     # Only safe because this crontab entry is used by this task alone; deleting it cascades.
-    CrontabSchedule.objects.filter(**ONE_AM_CRONTAB_SCHEDULE).delete()
+    crontab_schedule_model.objects.filter(**ONE_AM_CRONTAB_SCHEDULE).delete()
 
 
 class Migration(migrations.Migration):
