@@ -112,6 +112,54 @@ def due_responses(
     return qs
 
 
+def _next_batch(due, after_pk: int, batch_size: int, lock: bool) -> list[Response]:
+    """The next `batch_size` responses in `due`, by primary key, after `after_pk`.
+
+    With `lock`, the rows stay locked until the caller's transaction ends.
+    """
+    batch = (
+        due.filter(pk__gt=after_pk)
+        .order_by("pk")
+        .select_related("study_type")
+        .prefetch_related("consent_rulings")
+    )
+    if lock:
+        batch = batch.select_for_update(of=("self",))
+    return list(batch[:batch_size])
+
+
+def _compute_settled_value(response: Response, result: SettlementResult) -> bool:
+    """The is_tallied value that `response` settles with, counted in `result`.
+
+    Also sets it on the instance (without saving), so that effective_is_tallied reflects it.
+    """
+    value = response.compute_is_tallied()
+    if value != response.is_tallied:
+        result.corrected += 1
+        logger.warning(
+            "Response %s settled as is_tallied=%s but stored value was %s",
+            response.pk,
+            value,
+            response.is_tallied,
+        )
+        response.is_tallied = value
+    result.settled += 1
+    if response.effective_is_tallied:
+        result.settled_tallied += 1
+    else:
+        result.settled_untallied += 1
+    return value
+
+
+def _stamp_settled(pks_by_value: dict[bool, list[int]], now: datetime) -> None:
+    """Write is_tallied and tally_settled_at together, in one UPDATE per is_tallied value."""
+    for value, pks in pks_by_value.items():
+        if pks:
+            Response.objects.filter(pk__in=pks, tally_settled_at__isnull=True).update(
+                is_tallied=value, tally_settled_at=now
+            )
+
+
 def settle_due_responses(
     now: datetime | None = None,
     since: datetime | None = None,
@@ -140,50 +188,23 @@ def settle_due_responses(
         raise ValueError("ignore_start is only allowed with dry_run.")
     now = now or timezone.now()
     result = SettlementResult()
+    due = due_responses(now, since, ignore_start)
     last_pk = 0
 
     while True:
         with transaction.atomic():
-            batch_qs = (
-                due_responses(now, since, ignore_start)
-                .filter(pk__gt=last_pk)
-                .order_by("pk")
-                .select_related("study_type")
-                .prefetch_related("consent_rulings")
-            )
-            if not dry_run:
-                batch_qs = batch_qs.select_for_update(of=("self",))
-            batch = list(batch_qs[:batch_size])
+            batch = _next_batch(due, last_pk, batch_size, lock=not dry_run)
             if not batch:
                 break
             last_pk = batch[-1].pk
 
-            tallied_pks, untallied_pks = [], []
+            pks_by_value = {True: [], False: []}
             for response in batch:
-                value = response.compute_is_tallied()
-                if value != response.is_tallied:
-                    result.corrected += 1
-                    logger.warning(
-                        "Response %s settled as is_tallied=%s but stored value was %s",
-                        response.pk,
-                        value,
-                        response.is_tallied,
-                    )
-                    response.is_tallied = value
-                (tallied_pks if value else untallied_pks).append(response.pk)
-                if response.effective_is_tallied:
-                    result.settled_tallied += 1
-                else:
-                    result.settled_untallied += 1
+                value = _compute_settled_value(response, result)
+                pks_by_value[value].append(response.pk)
 
             if not dry_run:
-                for pks, value in ((tallied_pks, True), (untallied_pks, False)):
-                    if pks:
-                        Response.objects.filter(
-                            pk__in=pks, tally_settled_at__isnull=True
-                        ).update(is_tallied=value, tally_settled_at=now)
-
-            result.settled += len(batch)
+                _stamp_settled(pks_by_value, now)
 
     logger.info(
         "%s %d responses (%d tallied, %d untallied, %d corrected)",
