@@ -1301,7 +1301,9 @@ def interim_membership_plan(
     }
 
 
-def _scope_suffix(study_scope) -> str:
+def scope_suffix(study_scope) -> str:
+    """What to add to the name of some points or credits to say which types of study they
+    can be used for, such as " (external studies only)". Empty if they have no limit."""
     if study_scope == StudyScope.ANY:
         return ""
     return f" ({StudyScope(study_scope).label.lower()})"
@@ -1310,7 +1312,7 @@ def _scope_suffix(study_scope) -> str:
 def describe_unlimited_period(granted_at, expires_at, study_scope) -> str:
     """An unlimited lot not yet granted, as describe_unlimited_lot shows a granted one."""
     return (
-        f"Unlimited study credits{_scope_suffix(study_scope)}, from "
+        f"Unlimited study credits{scope_suffix(study_scope)}, from "
         f"{format_day(accounting_day(granted_at))} until "
         f"{format_day(last_day_before(expires_at))}"
     )
@@ -1324,7 +1326,7 @@ def describe_interim_membership_plan(
     if not credits_only:
         for month in plan["points"]:
             lines.append(
-                f"{month['amount']} membership points{_scope_suffix(study_scope)}, from "
+                f"{month['amount']} membership points{scope_suffix(study_scope)}, from "
                 f"{format_day(accounting_day(month['granted_at']))} until "
                 f"{format_day(last_day_before(month['expires_at']))}"
             )
