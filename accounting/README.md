@@ -75,14 +75,18 @@ The ledger data also blocks deleting the labs, studies, and responses it refers 
 
 **Lab detail page** 
 
-When logged in as an admin, open a lab's page at `/exp/labs/<id>/`. Below the license and usage section, you'll see the *Study credits* and *Points* tables which show the lab's balances of the following:
+Open a lab's page at `/exp/labs/<id>/` as a member of the lab or as a superuser. The *CHS License, Balances and Usage* card starts with the lab's current membership or license, which comes from its active study credit lots of type *Membership*, *Single-study license*, *Promotional* or *Complimentary* (the first of these the lab has, then the one that lasts longest). Below that, the *Study credits* and *Points* tables show the lab's balances of the following:
 
-- Study credits
-- Unassigned points
-- Study-specific points (listed separately for each study)
+- Study credits, grouped by points per credit and by the types of study they can be used for
+- Unassigned points, grouped by the types of study they can be used for
+- Study-specific points (listed separately for each study, except that studies the viewer can't open are added together without their names)
 - Total points
 
+Study credits and unassigned points that can only be used for internal or external studies are labeled that way; those with no label can be used for any study.
+
 The balances are as of now. A grant dated in the future (such as a later month of a fee waiver) is not counted in any total until its date. It is listed under *Scheduled* instead, with its amount, what it is for, and the date it becomes available.
+
+The bottom of the card shows the lab's past usage (response session counts), which is separate from the balances.
 
 **Admin pages**
 

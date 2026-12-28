@@ -1,0 +1,30 @@
+{% comment %}
+    Tabs shown under the lab name on the lab detail, edit and members pages.
+
+    Expects "lab" in the context, "active" (details, edit or members), and the
+    permission flags from LabNavTabsMixin. Only link to pages this researcher can
+    actually open: the edit and members views raise a 403 for researchers without the
+    relevant permissions, so an ungated tab is a dead end.
+{% endcomment %}
+<ul class="nav nav-tabs mt-2">
+    <li class="nav-item">
+        <a href="{% url 'exp:lab-detail' pk=lab.id %}"
+           {% if active == 'details' %} class="nav-link active" aria-current="page" {% else %} class="nav-link" {% endif %}>Lab details</a>
+    </li>
+    {% if can_edit_lab %}
+        <li class="nav-item">
+            <a href="{% url 'exp:lab-edit' pk=lab.id %}"
+               {% if active == 'edit' %} class="nav-link active" aria-current="page" {% else %} class="nav-link" {% endif %}>Edit lab</a>
+        </li>
+    {% endif %}
+    {% if can_see_lab_researchers %}
+        <li class="nav-item">
+            <a href="{% url 'exp:lab-members' pk=lab.id %}"
+               {% if active == 'members' %} class="nav-link active" aria-current="page" {% else %} class="nav-link" {% endif %}>View/manage lab members</a>
+        </li>
+    {% endif %}
+    <li class="nav-item">
+        <a href="{% url 'exp:study-list' %}?lab={{ lab.name|urlencode:'' }}"
+           class="nav-link">View all studies from this lab</a>
+    </li>
+</ul>

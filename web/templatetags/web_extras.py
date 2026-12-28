@@ -276,14 +276,29 @@ def button_primary_light_classes(extra_classes=None):
 
 @register.simple_tag
 def page_title(title, right_side_elements=None):
+    """Page heading, with optional elements such as a button to its right.
+
+    Both arguments are HTML-escaped unless they are already marked safe, because titles
+    can be names that users typed in. To pass HTML, escape any user-entered parts of it
+    and then apply the "safe" filter.
+
+    Args:
+        title (str): Text of the heading
+        right_side_elements (str): Optional HTML to show to the right of the heading
+
+    Returns:
+        SafeString: HTML of the heading
+    """
     if right_side_elements:
-        html = f"""<div class="d-flex flex-row bd-highlight mb-4 align-items-center">
-        <h1 class="me-auto">{title}</h1>
-        <div>{right_side_elements}</div>
-        </div>"""
-    else:
-        html = f'<h1 class="mt-4 mb-4 text-center">{title}</h1>'
-    return mark_safe(html)
+        return format_html(
+            """<div class="d-flex flex-row bd-highlight mb-4 align-items-center">
+        <h1 class="me-auto">{}</h1>
+        <div>{}</div>
+        </div>""",
+            title,
+            right_side_elements,
+        )
+    return format_html('<h1 class="mt-4 mb-4 text-center">{}</h1>', title)
 
 
 @register.tag(name="form_buttons")

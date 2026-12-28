@@ -1,5 +1,5 @@
 import re
-from datetime import timedelta
+from datetime import date, timedelta
 from unittest import mock
 
 from django.template.defaultfilters import date as date_filter
@@ -70,8 +70,8 @@ class LabViewsTestCase(TestCase):
         self.lab2_request_url = reverse("exp:lab-request", kwargs={"pk": self.lab2.pk})
         self.lab_update_url = reverse("exp:lab-edit", kwargs={"pk": self.lab.pk})
 
-    # Lab detail view: point balances are shown to superusers only
-    def testLabDetailShowsLedgerBalancesToSuperuserOnly(self):
+    # Lab detail view: balances are shown to lab members and superusers
+    def testLabDetailShowsLedgerBalancesToMembersAndSuperusers(self):
         accounting.grant(self.lab, 1000, Unit.POINT, GrantType.TOP_UP)
         accounting.grant(
             self.lab, 200, Unit.POINT, GrantType.STUDY_ALLOWANCE, study=self.study
@@ -86,41 +86,167 @@ class LabViewsTestCase(TestCase):
         # Another lab's points never appear on this lab's page.
         accounting.grant(self.lab2, 50, Unit.POINT, GrantType.TOP_UP)
 
-        self.client.force_login(self.superuser)
-        page = self.client.get(self.lab_detail_url)
-        self.assertEqual(
-            page.context["ledger_balances"],
-            {
-                "study_credits": 2,
-                "study_credits_by_points": [(200, 2)],
-                "study_credits_unlimited": [],
-                "points_total": 1200,
-                "points_unassigned": 1000,
-                "points_by_study": [(self.study, 200)],
-                "scheduled": [],
-            },
-        )
-        self.assertContains(page, "Superusers only")
-        self.assertNotContains(page, "Available from")
-        self.assertNotContains(
-            page, '<td colspan="2" class="fst-italic ps-4">None</td>'
-        )
-
-        for user in (self.researcher, self.researcher_in_lab):
+        for user in (self.superuser, self.researcher_in_lab):
             client = Force2FAClient()
             client.force_login(user)
             page = client.get(self.lab_detail_url)
-            self.assertEqual(page.status_code, 200)
-            self.assertNotIn("ledger_balances", page.context)
+            self.assertEqual(
+                page.context["ledger_balances"],
+                {
+                    "study_credits": 2,
+                    "study_credits_by_points": [(200, "", 2)],
+                    "study_credits_unlimited": [],
+                    "points_total": 1200,
+                    "points_unassigned": [("", 1000)],
+                    "points_by_study": [(self.study, 200)],
+                    "points_other_studies": None,
+                    "scheduled": [],
+                },
+            )
+            self.assertContains(page, "CHS License, Balances and Usage", count=1)
             self.assertNotContains(page, "Superusers only")
+            self.assertNotContains(page, "Available from")
+            self.assertNotContains(
+                page, '<td colspan="2" class="fst-italic ps-4">None</td>'
+            )
+            # The license comes first, then the balances, then past usage.
+            content = page.content.decode()
+            positions = [
+                content.index(text)
+                for text in (
+                    "is using Children Helping Science under",
+                    "Current balances</h2>",
+                    "Past usage</h2>",
+                    "Last 12 months",
+                )
+            ]
+            self.assertEqual(positions, sorted(positions))
+
+        client = Force2FAClient()
+        client.force_login(self.researcher_outside_lab)
+        page = client.get(self.lab_detail_url)
+        self.assertEqual(page.status_code, 200)
+        self.assertNotIn("ledger_balances", page.context)
+        self.assertNotContains(page, "CHS License, Balances and Usage")
+
+    # Lab detail view: a member who can't open a study sees its points but not its name
+    def testLabDetailDoesNotNameStudiesTheMemberCannotSee(self):
+        self.study.name = "Confidential study"
+        self.study.save()
+        accounting.grant(
+            self.lab, 200, Unit.POINT, GrantType.STUDY_ALLOWANCE, study=self.study
+        )
+        accounting.grant(
+            self.lab,
+            50,
+            Unit.POINT,
+            GrantType.STUDY_ALLOWANCE,
+            study=self.study,
+            granted_at=timezone.now() + timedelta(days=10),
+        )
+        # In the lab, but in none of its permission groups.
+        member = G(User, is_active=True, is_researcher=True)
+        self.lab.researchers.add(member)
+        self.client.force_login(member)
+        page = self.client.get(self.lab_detail_url)
+        balances = page.context["ledger_balances"]
+        self.assertEqual(balances["points_by_study"], [])
+        self.assertEqual(balances["points_other_studies"], 200)
+        self.assertEqual(balances["points_total"], 200)
+        self.assertNotContains(page, "Confidential study")
+        self.assertContains(page, "Studies you don't have access to")
+        self.assertContains(page, "A study you don't have access to")
+
+    def _license_text(self):
+        self.client.force_login(self.researcher_in_lab)
+        content = self.client.get(self.lab_detail_url).content.decode()
+        box = re.search(r'border-primary mb-4 p-3">(.*?)</div>', content, re.S)
+        return " ".join(box.group(1).split())
+
+    # Lab detail view: with no qualifying active credit lot, the lab has no license
+    def testLabDetailSaysWhenLabHasNoLicense(self):
+        now = timezone.now()
+        no_license = (
+            "The ECCL does not have an active membership or study license with CHS. "
+            f"Please contact {accounting.SUPPORT_CONTACT} for study credits."
+        )
+        self.assertEqual(self._license_text(), no_license)
+
+        # None of these count: points, another grant type, another lab's credits, a lot
+        # that has not started, and one corrected away entirely.
+        def credits(lab, grant_type, **kwargs):
+            return accounting.grant(
+                lab, 1, Unit.STUDY_CREDIT, grant_type, points_per_credit=200, **kwargs
+            )
+
+        accounting.grant(self.lab, 100, Unit.POINT, GrantType.MEMBERSHIP)
+        credits(self.lab, GrantType.ADJUSTMENT)
+        credits(self.lab2, GrantType.MEMBERSHIP)
+        credits(self.lab, GrantType.MEMBERSHIP, granted_at=now + timedelta(days=5))
+        mistake = credits(self.lab, GrantType.MEMBERSHIP)
+        accounting.correct_lot(mistake, -1, reason="Wrong lab", actor=self.superuser)
+        self.assertEqual(self._license_text(), no_license)
+
+        # Nor does one that has expired.
+        credits(self.lab, GrantType.MEMBERSHIP, expires_at=now + timedelta(days=5))
+        self.assertIn("under a membership until", self._license_text())
+        with mock.patch("exp.views.lab.timezone") as view_timezone:
+            view_timezone.now.return_value = now + timedelta(days=5)
+            credits_page = self.client.get(self.lab_detail_url)
+        # By then, the membership that had not started yet has begun.
+        self.assertEqual(credits_page.context["license_description"], "a membership")
+
+    # Lab detail view: the license is named by grant type, until the lot's last day
+    def testLabDetailDescribesLicenseByGrantTypeAndExpiry(self):
+        year = timezone.now().year + 1
+        expected = "The ECCL is using Children Helping Science under {}."
+
+        # From the lowest precedence to the highest, so each one replaces the last.
+        for month, grant_type, description in (
+            (12, GrantType.COMPLIMENTARY, "a complimentary license"),
+            (11, GrantType.PROMOTIONAL, "a promotional license"),
+            (10, GrantType.STUDY_LICENSE, "a single-study license"),
+        ):
+            accounting.grant(
+                self.lab,
+                1,
+                Unit.STUDY_CREDIT,
+                grant_type,
+                points_per_credit=200,
+                expires_at=accounting.accounting_midnight(date(year, month, 1)),
+            )
+            last_day = accounting.format_day(date(year, month, 1) - timedelta(days=1))
+            self.assertEqual(
+                self._license_text(), expected.format(f"{description} until {last_day}")
+            )
+
+        # An unlimited lot counts, and the latest expiry of a type is shown.
+        for month in (6, 8, 7):
+            accounting.grant_unlimited_credits(
+                self.lab,
+                GrantType.MEMBERSHIP,
+                expires_at=accounting.accounting_midnight(date(year, month, 1)),
+            )
+        self.assertEqual(
+            self._license_text(), expected.format(f"a membership until July 31, {year}")
+        )
+
+        # A lot that never expires has no "until".
+        accounting.grant(
+            self.lab,
+            1,
+            Unit.STUDY_CREDIT,
+            GrantType.MEMBERSHIP,
+            points_per_credit=200,
+        )
+        self.assertEqual(self._license_text(), expected.format("a membership"))
 
     # Lab detail view: superusers see balances on labs they are not a member of
     def testLabDetailShowsEmptyLedgerToSuperuserOutsideLab(self):
         self.client.force_login(self.superuser)
         page = self.client.get(self.lab_detail_url)
         self.assertFalse(page.context["in_this_lab"])
-        self.assertContains(page, "Superusers only")
-        self.assertNotContains(page, "CHS License and Usage")
+        self.assertContains(page, "CHS License, Balances and Usage", count=1)
         self.assertEqual(page.context["ledger_balances"]["points_total"], 0)
 
     # Lab detail view: study credits are grouped by points per credit
@@ -136,7 +262,76 @@ class LabViewsTestCase(TestCase):
         self.client.force_login(self.superuser)
         balances = self.client.get(self.lab_detail_url).context["ledger_balances"]
         self.assertEqual(balances["study_credits"], 6)
-        self.assertEqual(balances["study_credits_by_points"], [(200, 5), (100, 1)])
+        self.assertEqual(
+            balances["study_credits_by_points"], [(200, "", 5), (100, "", 1)]
+        )
+
+    # Lab detail view: points and credits that only some study types can use say so
+    def testLabDetailShowsStudyTypesOfPointsAndCredits(self):
+        for amount, scope in (
+            (500, StudyScope.EXTERNAL_ONLY),
+            (300, StudyScope.ANY),
+            (40, StudyScope.INTERNAL_ONLY),
+            (60, StudyScope.INTERNAL_ONLY),
+        ):
+            accounting.grant(
+                self.lab, amount, Unit.POINT, GrantType.TOP_UP, study_scope=scope
+            )
+        for amount, scope in ((3, StudyScope.EXTERNAL_ONLY), (2, StudyScope.ANY)):
+            accounting.grant(
+                self.lab,
+                amount,
+                Unit.STUDY_CREDIT,
+                GrantType.COMPLIMENTARY,
+                points_per_credit=100,
+                study_scope=scope,
+            )
+        self.client.force_login(self.superuser)
+        page = self.client.get(self.lab_detail_url)
+        balances = page.context["ledger_balances"]
+        self.assertEqual(
+            balances["points_unassigned"],
+            [
+                ("", 300),
+                (" (internal studies only)", 100),
+                (" (external studies only)", 500),
+            ],
+        )
+        self.assertEqual(balances["points_total"], 900)
+        self.assertEqual(
+            balances["study_credits_by_points"],
+            [(100, "", 2), (100, " (external studies only)", 3)],
+        )
+        self.assertEqual(balances["study_credits"], 5)
+        for label, amount in (
+            ("Unassigned", 300),
+            ("Unassigned (internal studies only)", 100),
+            ("Unassigned (external studies only)", 500),
+            ("100 points per credit", 2),
+            ("100 points per credit (external studies only)", 3),
+        ):
+            self.assertRegex(
+                page.content.decode(),
+                rf">{re.escape(label)}</th>\s*<td class=\"text-end\">{amount}</td>",
+            )
+
+    # Lab detail view: "Unassigned" isn't shown as 0 beside points of a limited type
+    def testLabDetailShowsOnlyLimitedUnassignedPoints(self):
+        self.client.force_login(self.superuser)
+        balances = self.client.get(self.lab_detail_url).context["ledger_balances"]
+        self.assertEqual(balances["points_unassigned"], [("", 0)])
+
+        accounting.grant(
+            self.lab,
+            500,
+            Unit.POINT,
+            GrantType.TOP_UP,
+            study_scope=StudyScope.EXTERNAL_ONLY,
+        )
+        balances = self.client.get(self.lab_detail_url).context["ledger_balances"]
+        self.assertEqual(
+            balances["points_unassigned"], [(" (external studies only)", 500)]
+        )
 
     # Lab detail view: a lab with no study-specific points shows "None" under the heading
     def testLabDetailShowsZeroPointsForCreditOnlyLab(self):
@@ -151,7 +346,7 @@ class LabViewsTestCase(TestCase):
         page = self.client.get(self.lab_detail_url)
         balances = page.context["ledger_balances"]
         self.assertEqual(balances["study_credits"], 1)
-        self.assertEqual(balances["study_credits_by_points"], [(20, 1)])
+        self.assertEqual(balances["study_credits_by_points"], [(20, "", 1)])
         self.assertContains(page, "20 points per credit")
         self.assertEqual(balances["points_by_study"], [])
         self.assertRegex(
@@ -195,7 +390,7 @@ class LabViewsTestCase(TestCase):
         page = self.client.get(self.lab_detail_url)
         balances = page.context["ledger_balances"]
         self.assertEqual(balances["points_total"], 1000)
-        self.assertEqual(balances["points_unassigned"], 1000)
+        self.assertEqual(balances["points_unassigned"], [("", 1000)])
         self.assertEqual(balances["points_by_study"], [])
         self.assertEqual(balances["study_credits"], 0)
         self.assertEqual(balances["study_credits_by_points"], [])
@@ -203,7 +398,7 @@ class LabViewsTestCase(TestCase):
         self.assertEqual(
             balances["scheduled"],
             [
-                {"lot": lot, "unlimited": None}
+                {"lot": lot, "unlimited": None, "can_see_study": lot == study_lot}
                 for lot in (study_lot, next_month, credit_lot)
             ],
         )
@@ -232,11 +427,15 @@ class LabViewsTestCase(TestCase):
             view_timezone.now.return_value = now + timedelta(days=40)
             balances = self.client.get(self.lab_detail_url).context["ledger_balances"]
         self.assertEqual(balances["points_total"], 1350)
-        self.assertEqual(balances["points_unassigned"], 1300)
+        self.assertEqual(
+            balances["points_unassigned"],
+            [("", 1000), (" (internal studies only)", 300)],
+        )
         self.assertEqual(balances["points_by_study"], [(self.study, 50)])
         self.assertEqual(balances["study_credits"], 0)
         self.assertEqual(
-            balances["scheduled"], [{"lot": credit_lot, "unlimited": None}]
+            balances["scheduled"],
+            [{"lot": credit_lot, "unlimited": None, "can_see_study": False}],
         )
 
     # Create lab view: can get as researcher
@@ -322,6 +521,59 @@ class LabViewsTestCase(TestCase):
             msg_prefix="Edit lab link hidden from researcher with edit permissions",
         )
         self.assertContains(page, f'href="{self.lab_members_url}"')
+
+    def assertActiveTab(self, page, url):
+        """Exactly one tab is active, and it links to url."""
+        self.assertTemplateUsed(page, "studies/_lab_nav_tabs.html")
+        self.assertContains(page, 'class="nav-link active"', count=1)
+        self.assertRegex(
+            page.content.decode(),
+            rf'<a href="{re.escape(url)}"\s+class="nav-link active" aria-current="page"',
+        )
+
+    # Lab nav tabs: on the detail, edit and members pages, with the current page active
+    def testLabNavTabsMarkCurrentPage(self):
+        assign_perm(LabPermission.EDIT_LAB_METADATA.codename, self.researcher, self.lab)
+        self.client.force_login(self.researcher)
+        urls = [self.lab_detail_url, self.lab_update_url, self.lab_members_url]
+        for current in urls:
+            with self.subTest(current=current):
+                page = self.client.get(current)
+                self.assertActiveTab(page, current)
+                for url in urls:
+                    self.assertContains(page, f'<a href="{url}"')
+
+    def testLabNavTabsHideEditFromMembersPageWithoutPerms(self):
+        self.client.force_login(self.researcher)
+        page = self.client.get(self.lab_members_url)
+        self.assertActiveTab(page, self.lab_members_url)
+        self.assertNotContains(page, f'href="{self.lab_update_url}"')
+
+    def testLabNavTabsLinkToStudiesFilteredByLab(self):
+        # Characters that would break the link or the page if they weren't escaped
+        self.lab.name = "Cats & Dogs/<b>Kids</b> #1"
+        self.lab.save()
+        other_study = G(
+            Study,
+            name="Study in another lab",
+            creator=self.researcher,
+            study_type=self.study_type,
+            lab=self.lab2,
+        )
+        self.client.force_login(self.superuser)
+        page = self.client.get(self.lab_detail_url)
+        self.assertNotContains(page, "<b>Kids</b>")
+        link = re.search(
+            r'href="([^"]+)"\s+class="nav-link">View all studies from this lab',
+            page.content.decode(),
+        )
+        self.assertIsNotNone(link, "No link to the lab's studies")
+        self.assertTrue(link[1].startswith(reverse("exp:study-list") + "?lab="))
+        studies_page = self.client.get(link[1])
+        self.assertEqual(studies_page.context["state"], "all")
+        self.assertEqual(studies_page.context["lab_name"], self.lab.name)
+        self.assertIn(self.study, studies_page.context["object_list"])
+        self.assertNotIn(other_study, studies_page.context["object_list"])
 
     # Lab detail view: cannot see as participant
     def testCanGetLabDetailViewAsParticipant(self):

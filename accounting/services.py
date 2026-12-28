@@ -595,6 +595,63 @@ def lab_credit_balance(lab, *, at=None, study=None) -> int:
     return sum(lot.balance for lot in lots if lot.balance > 0)
 
 
+# The grant types that let a lab use CHS, and how the lab page names each one. When a lab
+# holds more than one, the first listed here is shown.
+LICENSE_DESCRIPTIONS = {
+    GrantType.MEMBERSHIP: "a membership",
+    GrantType.STUDY_LICENSE: "a single-study license",
+    GrantType.PROMOTIONAL: "a promotional license",
+    GrantType.COMPLIMENTARY: "a complimentary license",
+}
+
+
+def current_license_lot(lab, *, at=None) -> Lot | None:
+    """The study credit lot that says how ``lab`` is using CHS at ``at`` (default now).
+
+    Only active lots of the LICENSE_DESCRIPTIONS grant types count. The first type listed
+    there wins, then the lot that lasts longest. A lot whose credits are all used still
+    counts until it expires, since the lab's studies are running on it, but one that
+    corrections removed entirely (such as a grant to the wrong lab) does not.
+    """
+    at = at or timezone.now()
+    type_rank = Case(
+        *(
+            When(grant_type=grant_type, then=Value(rank))
+            for rank, grant_type in enumerate(LICENSE_DESCRIPTIONS)
+        ),
+        output_field=IntegerField(),
+    )
+    return (
+        Lot.objects.filter(
+            _active_at(at),
+            lab=lab,
+            unit=Unit.STUDY_CREDIT,
+            grant_type__in=LICENSE_DESCRIPTIONS,
+        )
+        .annotate(
+            corrections=Coalesce(
+                Sum(
+                    "entries__amount",
+                    filter=Q(entries__entry_type=EntryType.ADJUSTMENT),
+                ),
+                Value(0),
+            ),
+            type_rank=type_rank,
+        )
+        .filter(Q(is_unlimited=True) | Q(amount_granted__gt=-F("corrections")))
+        .order_by("type_rank", F("expires_at").desc(nulls_first=True), "id")
+        .first()
+    )
+
+
+def describe_license(lot: Lot) -> str:
+    """A current_license_lot as the lab page shows it: "a membership until May 1, 2027"."""
+    description = LICENSE_DESCRIPTIONS[GrantType(lot.grant_type)]
+    if lot.expires_at is None:
+        return description
+    return f"{description} until {format_day(last_day_before(lot.expires_at))}"
+
+
 def _study_type_name(study) -> str:
     return "external" if study.study_type.is_external else "internal"
 
@@ -1244,7 +1301,9 @@ def interim_membership_plan(
     }
 
 
-def _scope_suffix(study_scope) -> str:
+def scope_suffix(study_scope) -> str:
+    """What to add to the name of some points or credits to say which types of study they
+    can be used for, such as " (external studies only)". Empty if they have no limit."""
     if study_scope == StudyScope.ANY:
         return ""
     return f" ({StudyScope(study_scope).label.lower()})"
@@ -1253,7 +1312,7 @@ def _scope_suffix(study_scope) -> str:
 def describe_unlimited_period(granted_at, expires_at, study_scope) -> str:
     """An unlimited lot not yet granted, as describe_unlimited_lot shows a granted one."""
     return (
-        f"Unlimited study credits{_scope_suffix(study_scope)}, from "
+        f"Unlimited study credits{scope_suffix(study_scope)}, from "
         f"{format_day(accounting_day(granted_at))} until "
         f"{format_day(last_day_before(expires_at))}"
     )
@@ -1267,7 +1326,7 @@ def describe_interim_membership_plan(
     if not credits_only:
         for month in plan["points"]:
             lines.append(
-                f"{month['amount']} membership points{_scope_suffix(study_scope)}, from "
+                f"{month['amount']} membership points{scope_suffix(study_scope)}, from "
                 f"{format_day(accounting_day(month['granted_at']))} until "
                 f"{format_day(last_day_before(month['expires_at']))}"
             )
