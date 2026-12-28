@@ -20,7 +20,7 @@
     <div class="mt-2 p-2 pb-4 border rounded bg-white">
         <form method="get" class="search-bar">
             <div class="row g-2">
-                <div class="col-lg-10">
+                <div class="col-lg-6">
                     <input id="search-studies"
                         class="form-control"
                         name="match"
@@ -28,6 +28,14 @@
                         size="50"
                         type="text"
                         value="{{ match }}" />
+                </div>
+                <div class="col-lg-4">
+                    <input class="form-control"
+                           name="lab"
+                           aria-label="Lab name"
+                           placeholder="Lab name"
+                           type="text"
+                           value="{{ lab_name }}" />
                 </div>
                 <div class="col-lg-2 text-center text-lg-end">
                     {% bootstrap_button "Search" button_type="submit" button_class=btn_primary_lgt_classes %}
@@ -61,13 +69,6 @@
                             <option value="true" {% if admin_public == "true" %}selected{% endif %}>Public: yes</option>
                             <option value="false" {% if admin_public == "false" %}selected{% endif %}>Public: no</option>
                         </select>
-                    </div>
-                    <div class="col-lg-6">
-                        <input class="form-control"
-                               name="lab"
-                               placeholder="Lab name"
-                               type="text"
-                               value="{{ admin_lab }}" />
                     </div>
                     <div class="col-lg-6">
                         <input class="form-control"
