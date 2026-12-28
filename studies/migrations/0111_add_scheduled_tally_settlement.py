@@ -10,18 +10,18 @@ from django.db import migrations
 # researchers when a response will settle.
 # Use a unique time entry so that it can be deleted by the reverse migration
 # without affecting other tasks.
-ONE_AM_CRONTAB_SCHEDULE = dict(
-    minute="0",
-    hour="1",
-    day_of_week="*",
-    day_of_month="*",
-    month_of_year="*",
-    timezone="America/New_York",
-)
-SETTLEMENT_PERIODIC_TASK = dict(
-    name="Nightly tally settlement",
-    task="studies.tasks.settle_due_responses",
-)
+ONE_AM_CRONTAB_SCHEDULE = {
+    "minute": "0",
+    "hour": "1",
+    "day_of_week": "*",
+    "day_of_month": "*",
+    "month_of_year": "*",
+    "timezone": "America/New_York",
+}
+SETTLEMENT_PERIODIC_TASK = {
+    "name": "Nightly tally settlement",
+    "task": "studies.tasks.settle_due_responses",
+}
 
 
 def create_scheduled_job(apps, schema_editor):
