@@ -1719,9 +1719,29 @@ class StudyListViewTestCase(TestCase):
 
     def test_non_superuser_admin_filter_params_are_ignored(self):
         self.client.force_login(self.creator1)
-        # creator1 only has permission on study1; filtering by lab2 should be ignored
-        response = self.client.get(self.url, {"lab": self.lab2.name})
+        # creator1 only has permission on study1; filtering by creator2 should be ignored
+        response = self.client.get(self.url, {"creator": self.creator2.username})
         self.assertContains(response, self.study1.name)
+
+    def test_non_superuser_filter_by_lab_name(self):
+        assign_perm(
+            StudyPermission.READ_STUDY_DETAILS.prefixed_codename,
+            self.creator1,
+            self.study2,
+        )
+        self.client.force_login(self.creator1)
+        response = self.client.get(self.url, {"lab": self.lab2.name})
+        self.assertContains(response, 'name="lab"')
+        self.assertContains(response, f'value="{self.lab2.name}"')
+        self.assertContains(response, self.study2.name)
+        self.assertNotContains(response, self.study1.name)
+
+    def test_non_superuser_lab_filter_does_not_expand_visible_studies(self):
+        self.client.force_login(self.creator1)
+        # creator1 has no permission on study2, so naming its lab shows nothing
+        response = self.client.get(self.url, {"lab": self.lab2.name})
+        self.assertNotContains(response, self.study2.name)
+        self.assertContains(response, "No studies found")
 
     def test_non_superuser_cannot_see_study_outside_permissions(self):
         self.client.force_login(self.creator1)
