@@ -142,14 +142,14 @@ class LabDetailView(
 
         scope_order = StudyScope.values
 
-        credits = {}
+        credit_counts = {}
         for lot in accounting.lot_balances(lab, Unit.STUDY_CREDIT, at=at):
             if lot.is_unlimited:
                 continue
             # The credit deficit lot has no points_per_credit; it only affects the total.
             if lot.points_per_credit is not None and lot.balance:
                 key = (-lot.points_per_credit, scope_order.index(lot.study_scope))
-                credits[key] = credits.get(key, 0) + lot.balance
+                credit_counts[key] = credit_counts.get(key, 0) + lot.balance
         unassigned = {}
         by_study = {}
         for lot in accounting.lot_balances(lab, Unit.POINT, at=at).select_related(
@@ -168,7 +168,7 @@ class LabDetailView(
             "study_credits": accounting.lab_balance(lab, Unit.STUDY_CREDIT, at=at),
             "study_credits_by_points": [
                 (-points, accounting.scope_suffix(scope_order[scope]), count)
-                for (points, scope), count in sorted(credits.items())
+                for (points, scope), count in sorted(credit_counts.items())
             ],
             "study_credits_unlimited": [
                 accounting.describe_unlimited_lot(lot)
