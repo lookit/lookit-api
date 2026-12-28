@@ -1159,7 +1159,7 @@ class UnlimitedCreditLotTestCase(StudyCreditTestCase):
         page = client.get(reverse("exp:lab-detail", kwargs={"pk": self.lab.pk}))
         balances = page.context["ledger_balances"]
         self.assertEqual(balances["study_credits"], 2)
-        self.assertEqual(balances["study_credits_by_points"], [(200, 2)])
+        self.assertEqual(balances["study_credits_by_points"], [(200, "", 2)])
         self.assertEqual(
             balances["study_credits_unlimited"],
             [services.describe_unlimited_lot(unlimited)],
@@ -1170,6 +1170,7 @@ class UnlimitedCreditLotTestCase(StudyCreditTestCase):
                 {
                     "lot": scheduled,
                     "unlimited": services.describe_unlimited_lot(scheduled),
+                    "can_see_study": False,
                 }
             ],
         )
