@@ -1,5 +1,7 @@
 import json
+from unittest.mock import patch
 
+from django.test import override_settings
 from django.urls import reverse
 from django_dynamic_fixture import G
 from guardian.shortcuts import assign_perm
@@ -10,6 +12,10 @@ from accounts.models import Child, DemographicData, User
 from studies.models import ConsentRuling, Lab, Response, Study, StudyType
 from studies.permissions import LabPermission, StudyPermission
 from studies.serializers import ResponseWriteableSerializer
+from web.models import BlockRule, ParticipationBlockRecord
+
+BLOCKED_IP = "203.0.113.7"
+OTHER_IP = "198.51.100.1"
 
 
 class ResponseTestCase(APITestCase):
@@ -294,6 +300,50 @@ class ResponseTestCase(APITestCase):
             self.url, json.dumps(self.data), content_type="application/vnd.api+json"
         )
         self.assertEqual(api_response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def post_response_from(self, ip):
+        """Create a response as the participant, from `ip`, with a block rule for
+        BLOCKED_IP in effect.
+        """
+        # Rolling back a test's rules doesn't clear the cache.
+        BlockRule.clear_cache()
+        self.addCleanup(BlockRule.clear_cache)
+        # Instead of the GeoIP databases.
+        self.enterContext(patch("web.geoip.country", return_value=None))
+        self.enterContext(patch("web.geoip.asn", return_value=None))
+        self.rule = BlockRule.objects.create(value=BLOCKED_IP)
+        self.client.force_authenticate(user=self.participant)
+        return self.client.post(
+            self.url,
+            json.dumps(self.data),
+            content_type="application/vnd.api+json",
+            HTTP_X_REAL_IP=ip,
+        )
+
+    def testPostResponseBlocked(self):
+        with self.assertLogs("web.middleware", level="INFO") as logs:
+            api_response = self.post_response_from(BLOCKED_IP)
+        self.assertEqual(api_response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(Response.objects.count(), 2)
+        self.assertIn(f"stopped user {self.participant.pk}", logs.output[0])
+        self.assertTrue(
+            ParticipationBlockRecord.objects.filter(
+                user=self.participant, rule=self.rule
+            ).exists()
+        )
+
+    def testPostResponseFromOtherIpNotBlocked(self):
+        api_response = self.post_response_from(OTHER_IP)
+        self.assertEqual(api_response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(Response.objects.count(), 3)
+
+    @override_settings(BLOCK_RULES_REPORT_ONLY=True)
+    def testPostResponseBlockedReportOnly(self):
+        with self.assertLogs("web.middleware", level="INFO") as logs:
+            api_response = self.post_response_from(BLOCKED_IP)
+        self.assertEqual(api_response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(Response.objects.count(), 3)
+        self.assertIn("would have stopped (report only)", logs.output[0])
 
     def testPostResponseNeedDataHeader(self):
         self.client.force_authenticate(user=self.participant)
